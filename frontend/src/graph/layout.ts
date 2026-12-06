@@ -119,7 +119,7 @@ export async function layoutGraph(graph: ArchGraph): Promise<LayoutedGraph> {
   } catch {
     // Fallback if ELK layout throws
     let currentY = 0
-    const fallbackNodes = graph.nodes.map((n, i) => {
+    const fallbackNodes = graph.nodes.map(n => {
       const dim = getNodeDimensions(n)
       const node = {
         ...n,

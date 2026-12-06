@@ -1,12 +1,15 @@
-import json, pathlib, sys
+import json
+import pathlib
+import sys
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from fastapi.testclient import TestClient
-from app.main import app
-from app.graph.tensors import TensorInfo
-from app.graph.mapping import map_tensor, annotate
-from app.graph.topology import build_graph
-from app.graph.export import graph_to_svg
 from app.engine.spec import parse_config
+from app.graph.export import graph_to_svg
+from app.graph.mapping import map_tensor
+from app.graph.tensors import TensorInfo
+from app.graph.topology import build_graph
+from app.main import app
+from fastapi.testclient import TestClient
 
 client = TestClient(app, raise_server_exceptions=False)
 FIX = pathlib.Path(__file__).resolve().parent / "fixtures"

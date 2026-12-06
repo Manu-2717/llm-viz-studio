@@ -397,8 +397,8 @@ export async function fetchGraph(
 export async function downloadGraphExport(
   modelId: string,
   format: 'svg' | 'png',
-  level = 0,
-  layer?: number | null
+  _level = 0,
+  _layer?: number | null
 ): Promise<void> {
   return downloadArchitectureDiagram(modelId, 'preset1', format)
 }

@@ -1,6 +1,8 @@
 """SVG export rendered from the canonical graph (vector text, no UI chrome)."""
 from __future__ import annotations
+
 import html
+
 from .graph import ArchGraph
 
 _KIND_FILL = {"embedding": "#dbeafe", "norm": "#fef3c7", "attention": "#ede9fe", "mlp": "#dcfce7",
@@ -10,7 +12,6 @@ def graph_to_svg(g: ArchGraph, max_nodes: int = 60) -> str:
     nodes = [n for n in g.nodes if n.level in (1, 2)][:max_nodes]
     W, row_h, pad = 900, 64, 20
     H = pad * 2 + row_h * len(nodes) + 60
-    ids = {n.id: i for i, n in enumerate(nodes)}
     pos = {}
     parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img">',
              "<style>text{font-family:Arial,sans-serif;font-size:15px} .t{font-size:12px;fill:#555}</style>",

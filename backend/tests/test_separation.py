@@ -1,8 +1,10 @@
 """Regression: Diagram and Graph systems are independent but share metadata."""
-import sys, pathlib
+import pathlib
+import sys
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from fastapi.testclient import TestClient
 from app.main import app
+from fastapi.testclient import TestClient
 
 client = TestClient(app, raise_server_exceptions=False)
 M = "Qwen/Qwen2.5-1.5B-Instruct"

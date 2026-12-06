@@ -4,7 +4,6 @@ import { buildSemanticTree } from './engine/semantic/tree'
 import { computeDiagramLayout } from './engine/semantic/layout'
 import { renderSemanticDiagram } from './engine/semantic/render'
 import type { WorkspaceState } from './engine/semantic/types'
-import { generateDiagramSvg } from './shared/api/api'
 
 // Fixtures for 4 key model families
 const smolLM2Fixture = {

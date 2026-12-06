@@ -1,6 +1,8 @@
 """Canonical architecture graph — single source of truth for viewer + exports."""
 from __future__ import annotations
-from pydantic import BaseModel, Field
+
+from pydantic import BaseModel
+
 
 class TensorRef(BaseModel):
     name: str

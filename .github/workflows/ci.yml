@@ -48,7 +48,7 @@ jobs:
           python-version: "3.12"
       - run: pip install ./backend[dev] ruff
       - run: python -m compileall -q backend/app backend/tests
-      - run: ruff check --select E9,F63,F7,F82 backend/app backend/tests
+      - run: ruff check backend/app backend/tests
       - run: python -m pytest backend/tests -q -k "not live"
 
   e2e-webgl-smoke:

@@ -1,5 +1,6 @@
 """Tensor-name -> module hierarchy parser. Extensible via regex adapters; unknowns preserved."""
 from __future__ import annotations
+
 import re
 
 _V_LAYER_PRE = (

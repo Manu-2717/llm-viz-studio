@@ -64,7 +64,7 @@ function callout(g: SVG, x: number, y: number, lines: [string, string][][], anch
   }
 }
 
-function drawTower(g: SVG, s: ArchSpec, accent: string, xOff = 0, title = true): [number, { ffnPill: [number, number]; headsBottom: number }] {
+function drawTower(g: SVG, s: ArchSpec, xOff = 0, title = true): [number, { ffnPill: [number, number]; headsBottom: number }] {
   const cx = TCX + xOff
   const outerX = OUTER_X + xOff
   const blkX = BLK_X + xOff
@@ -422,7 +422,7 @@ function kvTable(g: SVG, s: ArchSpec, y0: number): number {
 export function renderModel(s: ArchSpec, options?: { accent?: string; animate?: boolean }): string {
   const accent = options?.accent || accentFor(s.model_type)
   const g = new SVG()
-  const [bottom, coords] = drawTower(g, s, accent)
+  const [bottom, coords] = drawTower(g, s)
   const [fx, fy] = coords.ffnPill
 
   const ffnTop = 196

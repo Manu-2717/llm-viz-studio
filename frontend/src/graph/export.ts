@@ -1,4 +1,4 @@
-import type { ArchGraph, GraphNode } from './types'
+import type { ArchGraph } from './types'
 import { escapeHtml } from '../engine/render/svg'
 import { layoutGraph } from './layout'
 

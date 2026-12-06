@@ -27,10 +27,10 @@ step "4/6 Frontend Production Build & Bundle Budget"
 npm --prefix frontend run build
 python3 scripts/check_repo_hygiene.py --verify-dist
 
-step "5/6 Backend Syntax, Critical Lint & Pytest"
+step "5/6 Backend Syntax, Full Lint & Pytest"
 python3 -m compileall -q backend/app backend/tests
 if command -v ruff >/dev/null 2>&1; then
-  ruff check --select E9,F63,F7,F82 backend/app backend/tests
+  ruff check backend/app backend/tests
 fi
 python3 -m pytest backend/tests -q -k "not live"
 

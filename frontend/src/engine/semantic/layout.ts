@@ -12,9 +12,7 @@ import type {
 import { fmtCount } from '../render/svg'
 
 const TCX = 470
-const OUTER_X = 150
 const OUTER_W = 640
-const BLK_X = 215
 const BLK_W = 510
 
 export function isNodeExpanded(
@@ -1480,7 +1478,7 @@ export function computeDiagramLayout(
   spec: ArchSpec,
   state: WorkspaceState
 ): DiagramLayout {
-  const { preset, expandedIds, collapsedIds, focusedNodeId, activeStage } = state
+  const { preset, expandedIds, focusedNodeId, activeStage } = state
 
   // 1. Focus Mode
   if (focusedNodeId) {
@@ -1502,7 +1500,6 @@ export function computeDiagramLayout(
 
   // 4. Standard LLM Decoder (preserving exact Raschka coordinates)
   const allNodes = new Map<string, LayoutedNode>()
-  const L = state.selectedLayer || 0
   const layerBlock = findDeepNode(root, n => n.kind === 'layer_block')
   const childrenList: SemanticNode[] = layerBlock?.children || []
 

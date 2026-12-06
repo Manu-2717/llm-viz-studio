@@ -1,6 +1,8 @@
 """Header-only safetensors inventory. Never downloads weight bytes."""
 from __future__ import annotations
-import logging, os
+
+import logging
+import os
 from dataclasses import dataclass
 
 log = logging.getLogger("llmviz-studio.tensors")
@@ -46,7 +48,7 @@ def fetch_inventory(model_id: str) -> tuple[list[TensorInfo], bool, str | None]:
         from huggingface_hub import get_safetensors_metadata
         meta = get_safetensors_metadata(model_id, token=os.getenv("HF_TOKEN") or None,
                                         timeout=float(os.getenv("SAFETENSORS_TIMEOUT", "30")))
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - any metadata failure intentionally falls back to config-only
         log.info("safetensors metadata unavailable for %s: %s", model_id, e)
         return [], False, f"safetensors metadata unavailable: {type(e).__name__}"
     tensors: list[TensorInfo] = []

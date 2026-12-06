@@ -1,10 +1,13 @@
-import json, pathlib, sys
+import json
+import pathlib
+import sys
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from fastapi.testclient import TestClient
-import app.main as main
-from app.main import app
-from app.engine.spec import parse_config
+from app import main
 from app.engine.render.block import render_model
+from app.engine.spec import parse_config
+from app.main import app
+from fastapi.testclient import TestClient
 
 client = TestClient(app, raise_server_exceptions=False)
 FIX = pathlib.Path(__file__).resolve().parent / "fixtures"
@@ -48,7 +51,7 @@ def _tiny_graph():
 def test_diagram_enforces_max_svg(monkeypatch):
     monkeypatch.setattr(main, "MAX_SVG", 10)
     monkeypatch.setattr(main, "load_spec_cached", lambda m: object())
-    import app.engine.render.block as block
+    from app.engine.render import block
     monkeypatch.setattr(block, "render_model", lambda spec: "<svg>" + "x" * 100 + "</svg>")
     r = client.get("/api/v1/models/diagram", params={"model": "org/test"})
     assert r.status_code == 413 and r.json()["detail"] == "Diagram too large"

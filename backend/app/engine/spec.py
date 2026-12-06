@@ -257,9 +257,7 @@ def _is_dual_encoder_contrastive(cfg: dict, outer_arch: str, outer_mt: str) -> b
         return False
     if outer_arch.endswith(("CLIPModel", "SiglipModel", "Siglip2Model")):
         return True
-    if outer_mt in ("clip", "siglip", "siglip2") and "vision_config" in cfg:
-        return True
-    return False
+    return outer_mt in ("clip", "siglip", "siglip2") and "vision_config" in cfg
 
 
 def _classify_modality(cfg: dict, outer_arch: str, outer_mt: str) -> str:
@@ -434,9 +432,7 @@ def _parse_vision_spec(raw_cfg: dict, outer_mt: str, outer_arch: str, is_vlm: bo
         )
     )
 
-    if vcfg.get("norm_type") == "rmsnorm":
-        norm_type = "rmsnorm"
-    elif (
+    if vcfg.get("norm_type") == "rmsnorm" or (
         v_mt in ("qwen2_vl", "qwen2_5_vl", "qwen3_vl", "pixtral")
         or outer_mt in ("qwen2_vl", "qwen2_5_vl", "qwen3_vl", "pixtral", "mistral3")
         or ("rms_norm_eps" in vcfg and "layer_norm_eps" not in vcfg and "layer_norm_epsilon" not in vcfg)
@@ -541,7 +537,6 @@ def _parse_vision_spec(raw_cfg: dict, outer_mt: str, outer_arch: str, is_vlm: bo
 
 def _parse_projector_spec(raw_cfg: dict, vision: VisionSpec, text_hidden: int, outer_mt: str) -> ProjectorSpec:
     vcfg = raw_cfg.get("vision_config") if isinstance(raw_cfg.get("vision_config"), dict) else {}
-    v_mt = vision.model_type
 
     if outer_mt in ("qwen2_vl", "qwen2_5_vl", "qwen3_vl"):
         merge = int(_get(vcfg, "spatial_merge_size", default=_get(raw_cfg, "spatial_merge_size", default=2)))
@@ -630,24 +625,23 @@ def _parse_projector_spec(raw_cfg: dict, vision: VisionSpec, text_hidden: int, o
             estimated_params=est,
         )
 
-    if outer_mt == "mistral3" or (outer_mt == "pixtral" and ("spatial_merge_size" in raw_cfg or v_mt == "pixtral")):
-        if "spatial_merge_size" in raw_cfg or outer_mt == "mistral3":
-            merge = int(raw_cfg.get("spatial_merge_size") or 2)
-            in_dim = vision.hidden_size * (merge ** 2)
-            out_dim = text_hidden
-            tokens = vision.num_patches // (merge ** 2) if vision.num_patches is not None else None
-            est = vision.hidden_size + (in_dim * vision.hidden_size) + (vision.hidden_size * out_dim + out_dim) + (out_dim * out_dim + out_dim)
-            return ProjectorSpec(
-                kind="pixtral_patch_merger",
-                in_dim=in_dim,
-                hidden_dim=out_dim,
-                out_dim=out_dim,
-                spatial_merge_size=merge,
-                tokens_per_image=tokens,
-                activation="gelu",
-                has_norm=True,
-                estimated_params=est,
-            )
+    if outer_mt == "mistral3" or (outer_mt == "pixtral" and "spatial_merge_size" in raw_cfg):
+        merge = int(raw_cfg.get("spatial_merge_size") or 2)
+        in_dim = vision.hidden_size * (merge ** 2)
+        out_dim = text_hidden
+        tokens = vision.num_patches // (merge ** 2) if vision.num_patches is not None else None
+        est = vision.hidden_size + (in_dim * vision.hidden_size) + (vision.hidden_size * out_dim + out_dim) + (out_dim * out_dim + out_dim)
+        return ProjectorSpec(
+            kind="pixtral_patch_merger",
+            in_dim=in_dim,
+            hidden_dim=out_dim,
+            out_dim=out_dim,
+            spatial_merge_size=merge,
+            tokens_per_image=tokens,
+            activation="gelu",
+            has_norm=True,
+            estimated_params=est,
+        )
 
     # Default LLaVA / LLaVA-NeXT / LLaVA-OneVision / LlavaForConditionalGeneration
     proj_type = raw_cfg.get("mm_projector_type", "")
@@ -1055,9 +1049,7 @@ def _is_moe_layer(m: MoE, layer_idx: int) -> bool:
         return False
     if layer_idx in m.mlp_only_layers:
         return False
-    if m.decoder_sparse_step > 1 and (layer_idx + 1) % m.decoder_sparse_step != 0:
-        return False
-    return True
+    return not (m.decoder_sparse_step > 1 and (layer_idx + 1) % m.decoder_sparse_step != 0)
 
 
 def _estimate_params(s: ArchSpec) -> None:

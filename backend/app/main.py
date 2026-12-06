@@ -1,11 +1,16 @@
 from __future__ import annotations
-import os, re, time, logging
-from fastapi import FastAPI, Query, HTTPException, Request
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response, JSONResponse
-from starlette.exceptions import HTTPException as StarletteHTTPException
+
+import logging
+import os
+import re
 import threading
+import time
+
 import httpx
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, Response
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("llmviz-studio")
@@ -32,10 +37,10 @@ def _check_rate(ip: str):
     _rate[ip] = hits
 
 def sanitize_svg(svg: str) -> str:
-    svg = re.sub(r"<script.*?</script>", "", svg, flags=re.S | re.I)
-    svg = re.sub(r"<foreignObject.*?</foreignObject>", "", svg, flags=re.S | re.I)
-    svg = re.sub(r"\son\w+\s*=\s*(\"[^\"]*\"|'[^']*')", "", svg, flags=re.I)
-    svg = re.sub(r"href\s*=\s*\"javascript:[^\"]*\"", 'href="#"', svg, flags=re.I)
+    svg = re.sub(r"<script.*?</script>", "", svg, flags=re.DOTALL | re.IGNORECASE)
+    svg = re.sub(r"<foreignObject.*?</foreignObject>", "", svg, flags=re.DOTALL | re.IGNORECASE)
+    svg = re.sub(r"\son\w+\s*=\s*(\"[^\"]*\"|'[^']*')", "", svg, flags=re.IGNORECASE)
+    svg = re.sub(r"href\s*=\s*\"javascript:[^\"]*\"", 'href="#"', svg, flags=re.IGNORECASE)
     return svg
 
 def _get(key):
@@ -81,7 +86,7 @@ def load_spec_cached(model: str):
             spec = load_spec(model, token=os.getenv("HF_TOKEN") or None)
         except SystemExit as e:
             raise _map_error(model, e)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - preserve API error mapping for unexpected loader failures
             raise _map_error(model, e)
         _put(key, spec)
         return spec
@@ -100,7 +105,7 @@ def render_cached(model: str, spec) -> str:
             svg = render_model(spec)
         except SystemExit as e:
             raise _map_error(model, e)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - preserve API error mapping for unexpected render failures
             raise _map_error(model, e)
         svg = sanitize_svg(svg)
         if len(svg) > MAX_SVG:
@@ -152,7 +157,7 @@ def search(q: str = Query(..., min_length=1, max_length=120)):
             r = c.get(HF, params={"search": q, "limit": 8, "full": "false"})
             r.raise_for_status()
             data = r.json()
-    except Exception as e:
+    except Exception:
         log.exception("search failed")
         raise HTTPException(502, "Model search unavailable (Hugging Face API error)")
     out = [{"id": m.get("id"), "author": m.get("author"), "downloads": m.get("downloads", 0), "likes": m.get("likes", 0), "pipeline_tag": m.get("pipeline_tag")} for m in data if m.get("id")]
@@ -183,7 +188,7 @@ def download(model: str = Query(...), format: str = Query("svg", pattern="^(svg|
     try:
         import cairosvg
         png = cairosvg.svg2png(bytestring=svg.encode(), scale=scale)
-    except Exception as e:
+    except Exception:
         log.exception("png failed")
         raise HTTPException(500, "PNG conversion failed")
     return Response(content=png, media_type="image/png", headers={"Content-Disposition": f'attachment; filename="{safe}-architecture.png"'})

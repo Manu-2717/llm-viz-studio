@@ -21,7 +21,11 @@ def load_spec(source: str, token: str | None = None) -> ArchSpec:
         cfg = json.loads(path.read_text())
         return parse_config(cfg, name=path.stem)
     from huggingface_hub import hf_hub_download
-    from huggingface_hub.errors import EntryNotFoundError, GatedRepoError, RepositoryNotFoundError
+    from huggingface_hub.errors import (
+        EntryNotFoundError,
+        GatedRepoError,
+        RepositoryNotFoundError,
+    )
 
     try:
         local = hf_hub_download(source, "config.json", token=token)

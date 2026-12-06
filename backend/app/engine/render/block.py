@@ -57,7 +57,7 @@ def _display_name(name: str) -> str:
     words = re.split(r"[-_ ]+", name.strip())
     out = []
     for w in words:
-        if re.fullmatch(r"\d+(\.\d+)?[bm]", w, re.I):
+        if re.fullmatch(r"\d+(\.\d+)?[bm]", w, re.IGNORECASE):
             out.append(f"({w.upper()})")
         elif w.lower() in _ACRONYMS:
             out.append(w.upper())

@@ -1,6 +1,7 @@
 """Verified topology adapters -> canonical graph. Uncertain => partial/unknown, never fabricated."""
 from __future__ import annotations
-from .graph import ArchGraph, GraphNode, GraphEdge, TensorRef
+
+from .graph import ArchGraph, GraphEdge, GraphNode, TensorRef
 from .mapping import annotate
 
 DENSE_TYPES = {"llama", "qwen2", "qwen3", "qwen", "mistral", "gemma", "gemma2", "gemma3",
@@ -37,9 +38,7 @@ def _is_moe_layer(spec, layer_idx: int) -> bool:
     if layer_idx in getattr(m, "mlp_only_layers", []):
         return False
     step = getattr(m, "decoder_sparse_step", 1) or 1
-    if step > 1 and (layer_idx + 1) % step != 0:
-        return False
-    return True
+    return not (step > 1 and (layer_idx + 1) % step != 0)
 
 def build_graph(model_id: str, spec, tensors: list, available: bool, note: str | None, rep_layer: int | None = None) -> ArchGraph:
     tensors = annotate(tensors)
