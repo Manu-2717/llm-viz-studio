@@ -90,6 +90,27 @@ def test_pure_vision_fixtures_and_invariants():
 
 
 def test_vlm_fixtures_and_math():
+    qwen3_vl_moe = parse_config(_load("qwen3_vl_moe.json"), name="qwen3-vl-moe")
+    assert qwen3_vl_moe.modality == "vlm"
+    assert qwen3_vl_moe.num_layers == 48
+    assert qwen3_vl_moe.attention.qk_norm is True
+    assert qwen3_vl_moe.vision is not None
+    assert qwen3_vl_moe.vision.num_layers == 27
+    assert qwen3_vl_moe.vision.post_norm is False
+    assert qwen3_vl_moe.vision.attention.qkv_fused is True
+    assert qwen3_vl_moe.projector is not None
+    assert qwen3_vl_moe.projector.kind == "qwen_spatial_merger"
+    assert qwen3_vl_moe.projector.in_dim == 1152 * 4
+    assert qwen3_vl_moe.projector.out_dim == 2048
+    assert qwen3_vl_moe.moe is not None
+    assert qwen3_vl_moe.moe.num_experts == 128
+    assert qwen3_vl_moe.moe.experts_per_tok == 8
+    assert qwen3_vl_moe.active_params == 3_796_885_232
+    assert qwen3_vl_moe.fusion is not None
+    assert qwen3_vl_moe.fusion.strategy == "token_concat"
+    assert qwen3_vl_moe.fusion.mrope_section == [24, 20, 20]
+    assert qwen3_vl_moe.fusion.image_token_index == 151655
+
     # Qwen2.5-VL-7B
     qvl = parse_config(_load("qwen2_5_vl_7b.json"), name="qwen2.5-vl-7b")
     assert qvl.modality == "vlm"
@@ -201,6 +222,29 @@ def test_mapping_vision_projector_cross_attn_and_llm_families():
     assert map_tensor_full("language_model.model.layers.4.post_feedforward_layernorm.weight")[:4] == ("text", 4, "post_ffn_norm", "norm")
     assert map_tensor_full("language_model.model.embed_tokens.weight")[:4] == ("text", None, "embedding", "embedding")
 
+    # Qwen3-VL vision, spatial merger, and stacked MoE tensors
+    assert map_tensor_full("model.visual.pos_embed.weight")[:4] == (
+        "vision", None, "vision_pos_embed", "vision_embed"
+    )
+    assert map_tensor_full("model.visual.blocks.0.mlp.linear_fc1.weight")[:4] == (
+        "vision", 0, "vision_fc1", "vision_mlp"
+    )
+    assert map_tensor_full("model.visual.blocks.0.mlp.linear_fc2.weight")[:4] == (
+        "vision", 0, "vision_fc2", "vision_mlp"
+    )
+    assert map_tensor_full("model.visual.merger.linear_fc1.weight")[:4] == (
+        "projector", None, "projector_linear1", "projector"
+    )
+    assert map_tensor_full("model.visual.merger.linear_fc2.weight")[:4] == (
+        "projector", None, "projector_linear2", "projector"
+    )
+    assert map_tensor_full("model.language_model.layers.0.mlp.experts.gate_up_proj")[:4] == (
+        "text", 0, "expert_gate_up_fused", "moe_expert"
+    )
+    assert map_tensor_full("model.language_model.layers.0.mlp.experts.down_proj")[:4] == (
+        "text", 0, "expert_down", "moe_expert"
+    )
+
     # Cross-attention
     assert map_tensor_full("language_model.model.layers.3.cross_attn.q_proj.weight")[:4] == ("text", 3, "cross_q_proj", "cross_attention")
     assert map_tensor_full("language_model.model.layers.3.cross_attn_attn_gate")[:4] == ("text", 3, "cross_attn_gate", "cross_attention")
@@ -234,6 +278,57 @@ def test_vlm_graph_from_tensors():
     assert {"vision_embed", "vision_blocks", "vision_block:0", "projector", "mm_fusion", "embed", "blocks", "block:0"}.issubset(ids)
     assert any(n.id == "vision_block:0:attn_qkv" for n in g.nodes)
     assert any(n.id == "block:0:attn_qkv" for n in g.nodes)
+
+
+def test_qwen3_vl_moe_config_and_safetensors_topology():
+    spec = parse_config(_load("qwen3_vl_moe.json"), name="qwen3-vl-moe")
+    g_config = build_graph("Qwen/Qwen3-VL-30B-A3B-Instruct", spec, [], False, "config only")
+    assert g_config.modality == "vlm"
+    assert len(g_config.layers) == 48
+    assert len(g_config.vision_layers) == 27
+
+    def tensor(name: str, shape: list[int]) -> TensorInfo:
+        numel = 1
+        for dim in shape:
+            numel *= dim
+        return TensorInfo(name, shape, "BF16", numel, numel * 2, "model-00001-of-00013.safetensors")
+
+    tensors = [
+        tensor("model.visual.patch_embed.proj.weight", [1152, 3, 2, 16, 16]),
+        tensor("model.visual.pos_embed.weight", [2304, 1152]),
+        tensor("model.visual.blocks.0.norm1.weight", [1152]),
+        tensor("model.visual.blocks.0.attn.qkv.weight", [3456, 1152]),
+        tensor("model.visual.blocks.0.mlp.linear_fc1.weight", [4304, 1152]),
+        tensor("model.visual.blocks.0.mlp.linear_fc2.weight", [1152, 4304]),
+        tensor("model.visual.merger.norm.weight", [1152]),
+        tensor("model.visual.merger.linear_fc1.weight", [4608, 4608]),
+        tensor("model.visual.merger.linear_fc2.weight", [2048, 4608]),
+        tensor("model.language_model.embed_tokens.weight", [151936, 2048]),
+        tensor("model.language_model.layers.0.input_layernorm.weight", [2048]),
+        tensor("model.language_model.layers.0.self_attn.q_proj.weight", [4096, 2048]),
+        tensor("model.language_model.layers.0.mlp.gate.weight", [128, 2048]),
+        tensor("model.language_model.layers.0.mlp.experts.gate_up_proj", [128, 1536, 2048]),
+        tensor("model.language_model.layers.0.mlp.experts.down_proj", [128, 2048, 768]),
+    ]
+    g = build_graph("Qwen/Qwen3-VL-30B-A3B-Instruct", spec, tensors, True, None)
+    assert g.validate_graph() == []
+    assert g.layers == [0]
+    assert g.vision_layers == [0]
+    assert g.unknowns == []
+    ids = {node.id for node in g.nodes}
+    assert {
+        "vision_embed",
+        "vision_blocks",
+        "vision_block:0:attn_qkv",
+        "vision_block:0:mlp",
+        "projector",
+        "mm_fusion",
+        "block:0:router",
+        "block:0:experts",
+    }.issubset(ids)
+    expert_node = next(node for node in g.nodes if node.id == "block:0:experts")
+    assert expert_node.params == 128 * 1536 * 2048 + 128 * 2048 * 768
+    assert expert_node.evidence == "2 packed expert tensors in layer 0"
 
 
 # --- 4. LLM Accuracy Regressions ---

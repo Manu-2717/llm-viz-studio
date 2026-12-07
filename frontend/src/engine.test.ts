@@ -8,6 +8,7 @@ import { fetchArchSpec, fetchModelInventory, clearApiCache, HuggingFaceApiError,
 import { annotate } from './graph/mapping'
 import type { TensorInfo } from './graph/types'
 import qwen4Config from '../../tests/fixtures/qwen4_config.json'
+import qwen3VlMoeConfig from '../../backend/tests/fixtures/qwen3_vl_moe.json'
 
 // Sample Qwen fixture
 const qwenFixture = {
@@ -61,6 +62,22 @@ describe('TypeScript engine validation', () => {
     expect(spec.moe).not.toBeNull()
     expect(spec.moe?.num_experts).toBe(64)
     expect(spec.total_params).toBeGreaterThan(spec.active_params)
+  })
+
+  it('parses Qwen3-VL-MoE config with backend-parity modality and estimates', () => {
+    const spec = parseConfig(qwen3VlMoeConfig, 'qwen3-vl-moe')
+    expect(spec.modality).toBe('vlm')
+    expect(spec.num_layers).toBe(48)
+    expect(spec.attention.qk_norm).toBe(true)
+    expect(spec.vision?.num_layers).toBe(27)
+    expect(spec.vision?.attention.qkv_fused).toBe(true)
+    expect(spec.active_params).toBe(3_796_885_232)
+    expect(spec.total_params).toBe(30_975_975_152)
+    expect(spec.fusion).toMatchObject({
+      strategy: 'token_concat',
+      mrope_section: [24, 20, 20],
+      image_token_index: 151655,
+    })
   })
 
   it('renders colorful Raschka architecture diagram SVG', () => {

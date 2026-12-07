@@ -22,6 +22,7 @@ _PATTERNS: list[tuple[re.Pattern, str, str, str, str | None]] = [
     (re.compile(r"^(?:model\.)?(?:vision_tower\.(?:vision_model\.)?|vision_model\.|vit\.|dinov2\.)?(?:embeddings\.)?(?:class_embedding|cls_token)$"), "vision", "vision_cls_token", "vision_embed", None),
     (re.compile(r"^(?:model\.)?(?:vit\.|dinov2\.)?embeddings\.register_tokens$"), "vision", "vision_reg_tokens", "vision_embed", None),
     (re.compile(r"^(?:model\.)?(?:vision_tower\.(?:vision_model\.)?|vision_model\.|vit\.|dinov2\.)?(?:embeddings\.)?(?:position_embedding(?:\.weight)?|position_embeddings|gated_positional_embedding\.(?:embedding|gate)|pre_tile_positional_embedding\.(?:embedding|gate)|post_tile_positional_embedding\.(?:embedding|gate))$"), "vision", "vision_pos_embed", "vision_embed", None),
+    (re.compile(r"^(?:model\.)?visual\.pos_embed\.weight$"), "vision", "vision_pos_embed", "vision_embed", None),
     (re.compile(r"^(?:model\.)?(?:vision_tower\.(?:vision_model\.)?|vision_model\.)?(?:pre_layrnorm|pre_layernorm|ln_pre)\.(?:weight|bias)$"), "vision", "vision_pre_norm", "vision_norm", None),
     (re.compile(r"^(?:model\.)?(?:vision_tower\.(?:vision_model\.)?|vision_model\.|vit\.|dinov2\.)(?:post_layernorm|layernorm|norm)\.(?:weight|bias)$"), "vision", "vision_post_norm", "vision_norm", None),
     (re.compile(r"^(?:post_layernorm|layernorm)\.(?:weight|bias)$"), "vision", "vision_post_norm", "vision_norm", None),
@@ -53,8 +54,8 @@ _PATTERNS: list[tuple[re.Pattern, str, str, str, str | None]] = [
     (re.compile(_V_LAYER_PRE + r"(?:mlp|feed_forward)\.gate_proj\.(?:weight|bias)$"), "vision", "vision_gate_proj", "vision_mlp", "local"),
     (re.compile(_V_LAYER_PRE + r"(?:mlp|feed_forward)\.up_proj\.(?:weight|bias)$"), "vision", "vision_up_proj", "vision_mlp", "local"),
     (re.compile(_V_LAYER_PRE + r"(?:mlp|feed_forward)\.down_proj\.(?:weight|bias)$"), "vision", "vision_down_proj", "vision_mlp", "local"),
-    (re.compile(_V_LAYER_PRE + r"(?:mlp\.fc1|intermediate\.dense|mlp\.weights_in)\.(?:weight|bias)$"), "vision", "vision_fc1", "vision_mlp", "local"),
-    (re.compile(_V_LAYER_PRE + r"(?:mlp\.fc2|output\.dense|mlp\.weights_out)\.(?:weight|bias)$"), "vision", "vision_fc2", "vision_mlp", "local"),
+    (re.compile(_V_LAYER_PRE + r"(?:mlp\.(?:fc1|linear_fc1)|intermediate\.dense|mlp\.weights_in)\.(?:weight|bias)$"), "vision", "vision_fc1", "vision_mlp", "local"),
+    (re.compile(_V_LAYER_PRE + r"(?:mlp\.(?:fc2|linear_fc2)|output\.dense|mlp\.weights_out)\.(?:weight|bias)$"), "vision", "vision_fc2", "vision_mlp", "local"),
 
     # --- C. Vision Heads ---
     (re.compile(r"^(?:vit\.)?pooler\.dense\.(?:weight|bias)$"), "vision", "vision_pooler", "vision_head", None),
@@ -69,8 +70,8 @@ _PATTERNS: list[tuple[re.Pattern, str, str, str, str | None]] = [
     (re.compile(r"^(?:model\.)?multi_modal_projector\.mm_soft_emb_norm\.weight$"), "projector", "projector_norm", "projector", None),
     (re.compile(r"^(?:model\.)?multi_modal_projector\.patch_merger\.(?:merging_layer\.(?:weight|bias)|norm\.weight)$"), "projector", "projector_merger", "projector", None),
     (re.compile(r"^(?:model\.)?visual\.merger\.(?:ln_q|norm)\.(?:weight|bias)$"), "projector", "projector_norm", "projector", None),
-    (re.compile(r"^(?:model\.)?visual\.merger\.mlp\.0\.(?:weight|bias)$"), "projector", "projector_linear1", "projector", None),
-    (re.compile(r"^(?:model\.)?visual\.merger\.mlp\.2\.(?:weight|bias)$"), "projector", "projector_linear2", "projector", None),
+    (re.compile(r"^(?:model\.)?visual\.merger\.(?:mlp\.0|linear_fc1)\.(?:weight|bias)$"), "projector", "projector_linear1", "projector", None),
+    (re.compile(r"^(?:model\.)?visual\.merger\.(?:mlp\.2|linear_fc2)\.(?:weight|bias)$"), "projector", "projector_linear2", "projector", None),
     (re.compile(r"^mlp1\.0\.(?:weight|bias)$"), "projector", "projector_norm", "projector", None),
     (re.compile(r"^mlp1\.1\.(?:weight|bias)$"), "projector", "projector_linear1", "projector", None),
     (re.compile(r"^mlp1\.3\.(?:weight|bias)$"), "projector", "projector_linear2", "projector", None),
@@ -115,6 +116,7 @@ _PATTERNS: list[tuple[re.Pattern, str, str, str, str | None]] = [
     (re.compile(r"^" + _TXT_PRE + r"layers\.(?P<layer>\d+)\.mlp\.shared_experts\.(gate|up|down)_proj\.(?:weight|bias)$"), "text", "shared_expert", "moe_shared", None),
     (re.compile(r"^" + _TXT_PRE + r"layers\.(?P<layer>\d+)\.mlp\.(gate|router)\.(?:weight|bias)$"), "text", "router", "moe_router", None),
     (re.compile(r"^" + _TXT_PRE + r"layers\.(?P<layer>\d+)\.mlp\.experts\.gate_up_proj.*"), "text", "expert_gate_up_fused", "moe_expert", None),
+    (re.compile(r"^" + _TXT_PRE + r"layers\.(?P<layer>\d+)\.mlp\.experts\.down_proj.*"), "text", "expert_down", "moe_expert", None),
 
     # Mixtral MoE
     (re.compile(r"^" + _TXT_PRE + r"layers\.(?P<layer>\d+)\.block_sparse_moe\.gate\.(?:weight|bias)$"), "text", "router", "moe_router", None),

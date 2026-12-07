@@ -19,6 +19,7 @@ QK_NORM_MODEL_TYPES = {
     "qwen3_vl",
     "qwen3_vl_moe",
     "qwen3_vl_text",
+    "qwen3_vl_moe_text",
     "olmo2",
     "gemma3",
     "gemma3_text",
@@ -447,7 +448,13 @@ def _parse_vision_spec(raw_cfg: dict, outer_mt: str, outer_arch: str, is_vlm: bo
         norm_type = "layernorm"
 
     pre_norm = v_mt in ("clip_vision_model", "clip", "pixtral") or outer_mt in ("clip", "pixtral", "mistral3")
-    post_norm = v_mt != "pixtral"
+    post_norm = v_mt not in (
+        "pixtral",
+        "qwen3_vl",
+        "qwen3_vl_moe",
+        "qwen3_vl_vision",
+        "qwen3_vl_moe_vision",
+    )
     layerscale = bool(
         vcfg.get("layerscale_value") is not None
         or vcfg.get("layer_scale_init_value") is not None

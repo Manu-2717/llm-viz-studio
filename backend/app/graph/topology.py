@@ -6,7 +6,7 @@ from .mapping import annotate
 
 DENSE_TYPES = {"llama", "qwen2", "qwen3", "qwen", "mistral", "gemma", "gemma2", "gemma3",
                "phi3", "olmo2", "granite", "lfm2", "glm", "falcon", "starcoder", "gpt2", "gpt_oss"}
-MOE_TYPES = {"deepseek_v3", "deepseek_v2", "qwen3_moe", "qwen3_next", "mixtral", "glm4_moe"}
+MOE_TYPES = {"deepseek_v3", "deepseek_v2", "qwen3_moe", "qwen3_vl_moe", "qwen3_next", "mixtral", "glm4_moe"}
 
 def _tref(t) -> TensorRef:
     return TensorRef(name=t.name, shape=t.shape, dtype=t.dtype, numel=t.numel, bytes=t.bytes, shard=t.shard)
@@ -393,10 +393,16 @@ def build_graph(model_id: str, spec, tensors: list, available: bool, note: str |
         shared = _group(text_tensors, rep, "shared_expert")
         experts = [t for t in text_tensors if t.layer == rep and t.category == "moe_expert"]
         if is_moe and _is_moe_layer(spec, rep) and (router or experts):
+            expert_indices = {t.expert for t in experts if t.expert is not None}
+            expert_evidence = (
+                f"{len(expert_indices)} named experts in layer {rep} (showing first 20)"
+                if expert_indices
+                else f"{len(experts)} packed expert tensors in layer {rep}"
+            )
             N(pre + "router", "MoE router (top-k)", "moe", level=2, parent=bp, layer=rep, component="text", ts=router, conf="verified" if router else "inferred")
             N(pre + "experts", f"Routed experts ×{spec.moe.num_experts if spec.moe else len({t.expert for t in experts})}", "moe",
               level=2, parent=bp, layer=rep, component="text", ts=experts[:20], conf="verified" if experts else "inferred",
-              ev=f"{len({t.expert for t in experts})} expert tensors in layer {rep} (showing first 20)")
+              ev=expert_evidence)
             if shared:
                 N(pre + "shared", "Shared experts", "moe", level=2, parent=bp, layer=rep, component="text", ts=shared, conf="verified")
             E(pre + "norm2", pre + "router"); E(pre + "router", pre + "experts")
