@@ -13,8 +13,11 @@ from pydantic import BaseModel, Field
 QK_NORM_MODEL_TYPES = {
     "qwen3",
     "qwen3_moe",
+    "qwen4_moe",
+    "qwen4_moe_text",
     "qwen3_next",
     "qwen3_vl",
+    "qwen3_vl_moe",
     "qwen3_vl_text",
     "olmo2",
     "gemma3",
@@ -388,8 +391,8 @@ def _parse_vision_spec(raw_cfg: dict, outer_mt: str, outer_arch: str, is_vlm: bo
     elif vcfg.get("use_cls_token") is not None:
         has_cls = bool(vcfg["use_cls_token"])
     elif (
-        v_mt in ("siglip_vision_model", "siglip2_vision_model", "siglip", "siglip2", "qwen2_vl", "qwen2_5_vl", "qwen3_vl", "pixtral")
-        or outer_mt in ("siglip", "siglip2", "paligemma", "gemma3", "qwen2_vl", "qwen2_5_vl", "qwen3_vl", "pixtral", "mistral3")
+        v_mt in ("siglip_vision_model", "siglip2_vision_model", "siglip", "siglip2", "qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen4_moe", "qwen4_moe_vision", "pixtral")
+        or outer_mt in ("siglip", "siglip2", "paligemma", "gemma3", "qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen4_moe", "pixtral", "mistral3")
     ):
         has_cls = False
     else:
@@ -400,10 +403,12 @@ def _parse_vision_spec(raw_cfg: dict, outer_mt: str, outer_arch: str, is_vlm: bo
         (1 if has_cls else 0) + reg_tokens + num_patches if num_patches is not None else None
     )
 
-    if v_mt in ("qwen2_vl", "qwen2_5_vl", "qwen3_vl", "pixtral") or outer_mt in (
+    if v_mt in ("qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen4_moe", "qwen4_moe_vision", "pixtral") or outer_mt in (
         "qwen2_vl",
         "qwen2_5_vl",
         "qwen3_vl",
+        "qwen3_vl_moe",
+        "qwen4_moe",
         "pixtral",
         "mistral3",
     ):
@@ -418,7 +423,7 @@ def _parse_vision_spec(raw_cfg: dict, outer_mt: str, outer_arch: str, is_vlm: bo
         if (
             vcfg.get("use_swiglu_ffn") is True
             or v_mt == "pixtral"
-            or (v_mt in ("qwen2_5_vl", "qwen3_vl") and vcfg.get("hidden_act") == "silu")
+            or (v_mt in ("qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen4_moe", "qwen4_moe_vision") and vcfg.get("hidden_act") == "silu")
         )
         else "mlp"
     )
@@ -433,8 +438,8 @@ def _parse_vision_spec(raw_cfg: dict, outer_mt: str, outer_arch: str, is_vlm: bo
     )
 
     if vcfg.get("norm_type") == "rmsnorm" or (
-        v_mt in ("qwen2_vl", "qwen2_5_vl", "qwen3_vl", "pixtral")
-        or outer_mt in ("qwen2_vl", "qwen2_5_vl", "qwen3_vl", "pixtral", "mistral3")
+        v_mt in ("qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen4_moe", "qwen4_moe_vision", "pixtral")
+        or outer_mt in ("qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen4_moe", "pixtral", "mistral3")
         or ("rms_norm_eps" in vcfg and "layer_norm_eps" not in vcfg and "layer_norm_epsilon" not in vcfg)
     ):
         norm_type = "rmsnorm"
@@ -459,8 +464,8 @@ def _parse_vision_spec(raw_cfg: dict, outer_mt: str, outer_arch: str, is_vlm: bo
         attn_mode = "bidirectional"
 
     qkv_fused = bool(
-        v_mt in ("qwen2_vl", "qwen2_5_vl", "qwen3_vl", "intern_vit_6b", "internvl_vision")
-        or outer_mt in ("qwen2_vl", "qwen2_5_vl", "qwen3_vl", "internvl_chat", "internvl")
+        v_mt in ("qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen4_moe", "qwen4_moe_vision", "intern_vit_6b", "internvl_vision")
+        or outer_mt in ("qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen4_moe", "internvl_chat", "internvl")
     )
     qk_norm = bool(vcfg.get("qk_normalization") or vcfg.get("qk_norm"))
     attn_bias = bool(vcfg.get("qkv_bias", vcfg.get("attention_bias", v_mt != "pixtral")))
@@ -538,7 +543,7 @@ def _parse_vision_spec(raw_cfg: dict, outer_mt: str, outer_arch: str, is_vlm: bo
 def _parse_projector_spec(raw_cfg: dict, vision: VisionSpec, text_hidden: int, outer_mt: str) -> ProjectorSpec:
     vcfg = raw_cfg.get("vision_config") if isinstance(raw_cfg.get("vision_config"), dict) else {}
 
-    if outer_mt in ("qwen2_vl", "qwen2_5_vl", "qwen3_vl"):
+    if outer_mt in ("qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen4_moe"):
         merge = int(_get(vcfg, "spatial_merge_size", default=_get(raw_cfg, "spatial_merge_size", default=2)))
         in_dim = vision.hidden_size * (merge ** 2)
         out_dim = int(_get(vcfg, "out_hidden_size", default=text_hidden))

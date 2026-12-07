@@ -3,6 +3,8 @@ import type { MetadataCoverage, TensorInfo } from '../graph/types'
 export const QK_NORM_MODEL_TYPES = new Set([
   'qwen3',
   'qwen3_moe',
+  'qwen4_moe',
+  'qwen4_moe_text',
   'qwen3_next',
   'qwen3_5',
   'qwen3.5',
@@ -22,6 +24,8 @@ const QWEN_VL_MODEL_TYPES = new Set([
   'qwen3_vl_vision',
   'qwen3_vl_moe',
   'qwen3_vl_moe_vision',
+  'qwen4_moe',
+  'qwen4_moe_vision',
 ])
 export const POST_NORM_MODEL_TYPES = new Set(['olmo2'])
 export const SANDWICH_NORM_MODEL_TYPES = new Set(['gemma2', 'gemma3', 'gemma3_text'])
@@ -638,6 +642,8 @@ function parseVisionConfig(
     'qwen3_vl_vision',
     'qwen3_vl_moe',
     'qwen3_vl_moe_vision',
+    'qwen4_moe',
+    'qwen4_moe_vision',
     'pixtral',
   ])
   const explicitCls = getVal<boolean>(vcfg, 'class_token', 'use_cls_token')
@@ -661,7 +667,7 @@ function parseVisionConfig(
   const mlpType: 'mlp' | 'swiglu' =
     vcfg.use_swiglu_ffn === true ||
     vmt === 'pixtral' ||
-    ((vmt === 'qwen2_5_vl' || vmt === 'qwen3_vl' || vmt === 'qwen3_vl_vision' || vmt === 'qwen3_vl_moe' || vmt === 'qwen3_vl_moe_vision') && activation === 'silu')
+    ((vmt === 'qwen2_5_vl' || vmt === 'qwen3_vl' || vmt === 'qwen3_vl_vision' || vmt === 'qwen3_vl_moe' || vmt === 'qwen3_vl_moe_vision' || vmt === 'qwen4_moe' || vmt === 'qwen4_moe_vision') && activation === 'silu')
       ? 'swiglu'
       : 'mlp'
 

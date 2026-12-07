@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 client = TestClient(app, raise_server_exceptions=False)
 FIX = pathlib.Path(__file__).resolve().parent / "fixtures"
+SHARED_FIX = pathlib.Path(__file__).resolve().parents[2] / "tests" / "fixtures"
 
 def test_health():
     r = client.get("/api/v1/health"); assert r.status_code == 200 and r.json()["status"] == "ok"
@@ -20,6 +21,18 @@ def test_health():
 def test_invalid_id():
     r = client.get("/api/v1/models/architecture", params={"model": "../../etc/passwd"}); assert r.status_code == 422
     r = client.get("/api/v1/models/architecture", params={"model": "notamodel"}); assert r.status_code == 422
+
+def test_qwen4_moe_projector_dimensions():
+    cfg = json.loads((SHARED_FIX / "qwen4_config.json").read_text(encoding="utf-8"))
+    spec = parse_config(cfg, name="Qwen/Qwen4-35B-A3B")
+    assert spec.modality == "vlm"
+    assert spec.vision is not None
+    assert spec.vision.hidden_size == 1152
+    assert spec.projector is not None
+    assert spec.projector.kind == "qwen_spatial_merger"
+    assert spec.projector.in_dim == 4608
+    assert spec.projector.out_dim == 2048
+    assert spec.projector.spatial_merge_size == 2
 
 def test_fixture_dense_and_moe_render():
     for name in ["qwen3_06b.json", "qwen3_moe.json", "llama3_8b.json"]:

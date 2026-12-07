@@ -7,6 +7,7 @@ import { fetchShardHeader, fetchInventory, clearTensorCache, indexTensors } from
 import { fetchArchSpec, fetchModelInventory, clearApiCache, HuggingFaceApiError, generateDiagramSvg } from './shared/api/api'
 import { annotate } from './graph/mapping'
 import type { TensorInfo } from './graph/types'
+import qwen4Config from '../../tests/fixtures/qwen4_config.json'
 
 // Sample Qwen fixture
 const qwenFixture = {
@@ -811,6 +812,36 @@ describe('TypeScript engine validation', () => {
     const badRes = verifySpecAgainstTensors(mistral3, badL1)
     expect(badRes.status).toBe('mismatch')
     expect(badRes.issues[0].code).toBe('projector_out_dim')
+  })
+
+  it('parses Qwen4-MoE vision and verifies its spatial merger tensor shapes', () => {
+    const qwen4 = parseConfig(qwen4Config, 'Qwen/Qwen4-35B-A3B')
+
+    expect(qwen4.modality).toBe('vlm')
+    expect(qwen4.projector?.kind).toBe('qwen_spatial_merger')
+    expect(qwen4.projector?.in_dim).toBe(4608)
+    expect(qwen4.projector?.out_dim).toBe(2048)
+
+    const mkTensor = (name: string, shape: number[]): TensorInfo => ({
+      name,
+      shape,
+      dtype: 'BF16',
+      numel: shape.reduce((a, b) => a * b, 1),
+      bytes: 0,
+      shard: 'model-00001.safetensors',
+      layer: null,
+      module: 'unknown',
+      category: 'unknown',
+      expert: null,
+      is_verified_shape: true,
+    })
+
+    const result = verifySpecAgainstTensors(qwen4, annotate([
+      mkTensor('model.visual.merger.mlp.0.weight', [4608, 1152]),
+      mkTensor('model.visual.merger.mlp.2.weight', [2048, 4608]),
+    ]))
+    expect(result.status).toBe('verified')
+    expect(result.issues).toHaveLength(0)
   })
 
   it('parses Qwen3-VL-MoE and Gemma 3 sliding_window_pattern layer_types accurately', () => {
