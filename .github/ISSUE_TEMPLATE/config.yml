@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Project Documentation (README)
+    url: https://github.com/kaushikharsh99/llm-viz-studio/blob/main/README.md
+    about: Read setup steps, supported architectures, 2D/3D controls, and pre-PR verification commands.
+  - name: Contributor Guide (CONTRIBUTING)
+    url: https://github.com/kaushikharsh99/llm-viz-studio/blob/main/CONTRIBUTING.md
+    about: Review prerequisites, local workflow, Zero-Fabrication and Zero-Emoji conventions, and PR rules before contributing.
+  - name: Live Application
+    url: https://llm-viz-studio.vercel.app/
+    about: Test the live deployment before submitting a Bug Report or Feature Request.
