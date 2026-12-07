@@ -59,6 +59,15 @@ export function blockTint(accent: string): string {
   return '#' + ch.map(c => c.toString(16).padStart(2, '0')).join('')
 }
 
+export function pillTint(accent: string, weight: number, fallback = '#f1f5f9'): string {
+  const a = accent.replace('#', '').toLowerCase()
+  if (!/^[0-9a-f]{6}$/.test(a) || a === '000000' || a === '0f172a' || a === '1e293b') {
+    return fallback
+  }
+  const ch = [0, 2, 4].map(i => Math.round(parseInt(a.slice(i, i + 2), 16) * weight + 255 * (1 - weight)))
+  return '#' + ch.map(c => c.toString(16).padStart(2, '0')).join('')
+}
+
 export function accentOnDark(accent: string): string {
   const a = accent.replace('#', '').toLowerCase()
   if (a === '000000' || a === '0f172a' || a === '1e293b') {
@@ -85,12 +94,12 @@ function rules(accent: string): string {
   .white { fill: #ffffff; }
   .surface { fill: ${CANVAS}; }
   .pill { fill: ${PILL}; stroke: ${INK}; stroke-width: 2.5; }
-  .pill-norm { fill: #f0f9ff; stroke: #0284c7; stroke-width: 2; }
-  .pill-act { fill: #fffbeb; stroke: #d97706; stroke-width: 2; }
-  .pill-attn-core { fill: #fef9c3; stroke: #a16207; stroke-width: 2; }
+  .pill-norm { fill: #f1f5f9; stroke: #64748b; stroke-width: 2; }
+  .pill-act { fill: ${pillTint(accent, 0.1, '#eef2ff')}; stroke: ${pillTint(accent, 0.58, '#64748b')}; stroke-width: 2; }
+  .pill-attn-core { fill: #f0f9ff; stroke: #0e7490; stroke-width: 2; }
   .pill-rope { fill: #f8fafc; stroke: #475569; stroke-width: 2; }
   .pill-adapter { fill: #f5f3ff; stroke: #7c3aed; stroke-width: 2; }
-  .pill-router { fill: #eff6ff; stroke: ${accent}; stroke-width: 2; }
+  .pill-router { fill: ${pillTint(accent, 0.1, '#eff6ff')}; stroke: ${accent}; stroke-width: 2; }
   .brace { stroke: ${INK}; stroke-width: 2.6; fill: none; stroke-linecap: round; }
   .outer { fill: ${OUTER_GRAY}; stroke: ${INK}; stroke-width: 2.5; }
   .blockc { fill: ${blockTint(accent)}; stroke: ${INK}; stroke-width: 2.5; }

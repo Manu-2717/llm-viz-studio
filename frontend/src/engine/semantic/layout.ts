@@ -251,10 +251,10 @@ function layoutAttentionInternals(
   const ctxLn = isDeep && ctxNode ? addNode(ctxNode, cx, curY, 540, 40) : undefined
   if (ctxLn) curY += 40 + 18
 
-  const softmaxLn = isDeep && softmaxNode ? addNode(softmaxNode, cx - 95, curY, 440, 40) : undefined
+  const softmaxLn = isDeep && softmaxNode ? addNode(softmaxNode, cx - 105, curY, 420, 40) : undefined
   if (softmaxLn) curY += 40 + 18
 
-  const scoresLn = isDeep && scoresNode ? addNode(scoresNode, cx - 95, curY, 440, 40) : undefined
+  const scoresLn = isDeep && scoresNode ? addNode(scoresNode, cx - 105, curY, 420, 40) : undefined
   if (scoresLn) curY += 40 + 18
 
   // Both RoPE and QK-Norm render sequentially (RoPE above QK-Norm, because QK-Norm precedes RoPE!)
@@ -289,7 +289,7 @@ function layoutAttentionInternals(
       edges.push({ fromId: qkvLn.id, toId: qkTarget.id, fromX: qkvLn.cx - 120, fromY: qkvLn.topY, toX: qkTarget.cx - 40, toY: qkTarget.bottomY, label: 'Q, K' })
     }
     if (vTarget) {
-      edges.push({ fromId: qkvLn.id, toId: vTarget.id, fromX: qkvLn.cx + 160, fromY: qkvLn.topY, toX: vTarget.cx + 120, toY: vTarget.bottomY, label: 'V' })
+      edges.push({ fromId: qkvLn.id, toId: vTarget.id, fromX: qkvLn.cx + 212, fromY: qkvLn.topY, toX: vTarget.cx + 212, toY: vTarget.bottomY, label: 'V' })
     }
   } else {
     if (qLn && qkTarget) {
@@ -299,7 +299,7 @@ function layoutAttentionInternals(
       edges.push({ fromId: kLn.id, toId: qkTarget.id, fromX: kLn.cx, fromY: kLn.topY, toX: qkTarget.cx + 80, toY: qkTarget.bottomY, label: 'K' })
     }
     if (vLn && vTarget) {
-      edges.push({ fromId: vLn.id, toId: vTarget.id, fromX: vLn.cx, fromY: vLn.topY, toX: vTarget.cx + 120, toY: vTarget.bottomY, label: 'V' })
+      edges.push({ fromId: vLn.id, toId: vTarget.id, fromX: vLn.cx, fromY: vLn.topY, toX: vTarget.cx + 212, toY: vTarget.bottomY, label: 'V' })
     }
   }
 
@@ -313,10 +313,10 @@ function layoutAttentionInternals(
       edges.push({ fromId: postPosNode.id, toId: scoresLn.id, fromX: postPosNode.cx, fromY: postPosNode.topY, toX: scoresLn.cx, toY: scoresLn.bottomY })
     }
     edges.push({ fromId: scoresLn.id, toId: softmaxLn.id, fromX: scoresLn.cx, fromY: scoresLn.topY, toX: softmaxLn.cx, toY: softmaxLn.bottomY })
-    edges.push({ fromId: softmaxLn.id, toId: ctxLn.id, fromX: softmaxLn.cx, fromY: softmaxLn.topY, toX: ctxLn.cx - 80, toY: ctxLn.bottomY })
+    edges.push({ fromId: softmaxLn.id, toId: ctxLn.id, fromX: softmaxLn.cx, fromY: softmaxLn.topY, toX: softmaxLn.cx, toY: ctxLn.bottomY })
     edges.push({ fromId: ctxLn.id, toId: oLn.id, fromX: ctxLn.cx, fromY: ctxLn.topY, toX: oLn.cx, toY: oLn.bottomY })
   } else if (postPosNode && oLn) {
-    edges.push({ fromId: postPosNode.id, toId: oLn.id, fromX: postPosNode.cx, fromY: postPosNode.topY, toX: oLn.cx - 80, toY: oLn.bottomY, label: 'Attn Matrix' })
+    edges.push({ fromId: postPosNode.id, toId: oLn.id, fromX: postPosNode.cx, fromY: postPosNode.topY, toX: postPosNode.cx, toY: oLn.bottomY, label: 'Attn Matrix' })
   }
 
   if (oLn && gateLn) {

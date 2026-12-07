@@ -1,6 +1,6 @@
 import { renderTensorScene, type DiagramCamera } from './tensorScene'
 import { SVG, escapeHtml, fmtParams } from '../render/svg'
-import { accentFor, scopeId, stylesheet } from '../render/tokens'
+import { accentFor, scopeId, stylesheet, pillTint } from '../render/tokens'
 import { textWidth } from '../render/widths'
 import type { ArchSpec } from '../spec'
 import type { DiagramLayout, LayoutedNode, WorkspaceState } from './types'
@@ -359,7 +359,7 @@ export function renderSemanticDiagram(
   }
 
   const id = scopeId(accent)
-  const css = stylesheet(accent) + (isInteractive ? workspaceStyles(id) : '')
+  const css = stylesheet(accent) + (isInteractive ? workspaceStyles(id, accent) : '')
   return g.document(layout.width, layout.height, css, id, isInteractive)
 }
 
@@ -680,7 +680,10 @@ function drawMoeInset(g: SVG, s: ArchSpec, startX: number, startY: number): void
   g.text(sumCx, Math.min(iy + ih - 14, metaY + 10), savings, 13, 'mono', 'middle', 600)
 }
 
-function workspaceStyles(id: string): string {
+function workspaceStyles(id: string, accent: string): string {
+  const actFill = pillTint(accent, 0.09, '#eef2ff')
+  const actStroke = pillTint(accent, 0.52, '#64748b')
+  const routerFill = pillTint(accent, 0.09, '#eff6ff')
   return `
     #${id} .surface { fill: transparent; }
     #${id} .outer { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.5; }
@@ -688,12 +691,12 @@ function workspaceStyles(id: string): string {
     #${id} .visionouter { fill: #f8fafc; stroke: #c7d2fe; stroke-width: 1.5; }
     #${id} .visionblockc { fill: #eef2ff; stroke: #a5b4fc; stroke-width: 1.5; }
     #${id} .pill, #${id} .plusc { stroke: #94a3b8; stroke-width: 1.5; }
-    #${id} .pill-norm { fill: #f0f9ff; stroke: #7dd3fc; stroke-width: 1.5; }
-    #${id} .pill-act { fill: #fffbeb; stroke: #fcd34d; stroke-width: 1.5; }
-    #${id} .pill-attn-core { fill: #fef9c3; stroke: #eab308; stroke-width: 1.5; }
+    #${id} .pill-norm { fill: #f1f5f9; stroke: #94a3b8; stroke-width: 1.5; }
+    #${id} .pill-act { fill: ${actFill}; stroke: ${actStroke}; stroke-width: 1.5; }
+    #${id} .pill-attn-core { fill: #f0f9ff; stroke: #7dd3fc; stroke-width: 1.5; }
     #${id} .pill-rope { fill: #f8fafc; stroke: #94a3b8; stroke-width: 1.5; }
     #${id} .pill-adapter { fill: #f5f3ff; stroke: #c4b5fd; stroke-width: 1.5; }
-    #${id} .pill-router { fill: #eff6ff; stroke: #60a5fa; stroke-width: 1.6; }
+    #${id} .pill-router { fill: ${routerFill}; stroke: #60a5fa; stroke-width: 1.6; }
     #${id} .brace { stroke: #475569; stroke-width: 2.2; fill: none; stroke-linecap: round; }
     #${id} .attnbox { fill: #164e63; stroke: #164e63; }
     #${id} .visionbox { fill: #312e81; stroke: #312e81; }
