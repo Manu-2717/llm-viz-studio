@@ -25,7 +25,7 @@ vi.mock('./visualization/diagram/Scene3DCanvas', () => ({
         {props.flowTimeline?.[props.activeStageIndex]?.title ?? ''}
       </span>
       <button type="button" data-testid="scene-3d-start-tour" onClick={() => props.onStartTour?.()}>
-        Start Full Tour
+        Watch Live Explanation
       </button>
       <button
         type="button"
@@ -318,8 +318,8 @@ describe('unified interactive diagram viewer test', () => {
     })
     expect(Number(scene3d().getAttribute('data-reset-trigger'))).toBeGreaterThan(resetBefore)
 
-    // The 3D view has a single tour entry point (the toolbar Full Tour button)
-    expect(container.querySelectorAll('.toolbar-btn-tour').length).toBe(1)
+    // The 3D view exposes a single prominent floating canvas CTA (.stage-live-cta), separate from Export
+    expect(container.querySelectorAll('.stage-live-cta').length).toBe(1)
 
     // Switch back to 2D and toggle attention via keyboard Enter
     await act(async () => viewButton('2D').click())
@@ -332,16 +332,16 @@ describe('unified interactive diagram viewer test', () => {
     expect(attention().getAttribute('aria-pressed')).toBe('true')
     expect(document.activeElement).toBe(attention())
 
-    // Full Tour button sits directly above Export in .toolbar-export-stack inside .toolbar-right-group
+    // Watch Live Explanation sits on the canvas (outside .toolbar-export-stack), separate from Export
     const exportStack = container.querySelector<HTMLElement>('.toolbar-right-group .toolbar-export-stack')!
     expect(exportStack).not.toBeNull()
-    const stackChildren = Array.from(exportStack.children)
-    expect(stackChildren[0].classList.contains('toolbar-btn-tour')).toBe(true)
-    expect(stackChildren[1].classList.contains('export-dropdown-wrap')).toBe(true)
-    const fullTourBtn = stackChildren[0] as HTMLButtonElement
-    expect(fullTourBtn.textContent?.trim()).toBe('Full Tour')
+    expect(exportStack.querySelector('.stage-live-cta')).toBeNull()
+    expect(exportStack.querySelector('.export-dropdown-wrap')).not.toBeNull()
+    const liveBtn = container.querySelector<HTMLButtonElement>('.interactive-stage > .stage-live-cta')!
+    expect(liveBtn).not.toBeNull()
+    expect(liveBtn.textContent?.trim()).toBe('Watch Live Explanation')
     await act(async () => {
-      fullTourBtn.click()
+      liveBtn.click()
     })
     for (let i = 0; i < 40 && !container.querySelector('dialog.inference-dialog'); i++) {
       await act(async () => {

@@ -99,7 +99,7 @@ export interface Scene3DCanvasProps {
   mode?: 'explore' | 'tour'
   /** Optional VLM tower filter in explore mode ('all' | 'vision' | 'projector' | 'text'). */
   stageFilter?: 'all' | 'vision' | 'projector' | 'text'
-  /** Shown as a "Start Full Tour" button in explore mode. */
+  /** Shown as a "Watch Live Explanation" button in explore mode when provided. */
   onStartTour?: () => void
 }
 
@@ -1490,7 +1490,7 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
               <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
                 <path d="M3 1.8v8.4L10 6z" fill="currentColor" />
               </svg>
-              Start Full Tour
+              Watch Live Explanation
             </button>
           )}
           <span className="scene3d-explore-hint">Drag to orbit, scroll to zoom into any tensor, hover a cell to see what feeds it.</span>

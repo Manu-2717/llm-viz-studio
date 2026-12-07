@@ -32,7 +32,6 @@ import type {
 } from '../../engine/semantic/types'
 import {
   ArrowLeftIcon,
-  BrandLogoIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronUpIcon,
@@ -1309,17 +1308,8 @@ export default function DiagramView({ model }: { model: string }) {
             </div>
           )}
 
-          {/* Full Tour + Export */}
+          {/* Export Menu */}
           <div className="toolbar-export-stack">
-            <button
-              type="button"
-              className="toolbar-btn toolbar-btn-tour"
-              onClick={() => setShowInference(true)}
-              title="Play the step-by-step 3D tour of this model"
-            >
-              <BrandLogoIcon size={15} />
-              <span>Full Tour</span>
-            </button>
             <div className="export-dropdown-wrap" ref={exportRef}>
               <button
                 type="button"
@@ -1513,6 +1503,23 @@ export default function DiagramView({ model }: { model: string }) {
               dangerouslySetInnerHTML={{ __html: svgString }}
             />
           )}
+
+          {/* Prominent floating canvas CTA matching mockup style */}
+          <button
+            type="button"
+            className="stage-live-cta"
+            onPointerDown={e => e.stopPropagation()}
+            onClick={e => {
+              e.stopPropagation()
+              setShowInference(true)
+            }}
+            title="Watch an animated step-by-step live explanation of this model"
+          >
+            <svg className="stage-live-icon" width="14" height="14" viewBox="0 0 12 12" aria-hidden="true">
+              <path d="M2.5 1.5v9L10.5 6z" fill="currentColor" />
+            </svg>
+            <span>Watch Live Explanation</span>
+          </button>
         </div>
 
         {/* Always-Visible Inspector Panel */}
