@@ -461,8 +461,8 @@ function layoutFfnInternals(
   let curY = topY + 16
   const downLn = downNode ? addNode(downNode, cx, curY, 630, 46) : undefined
   if (downLn) curY += 46 + 22
-  const hadamardLn = hadamardNode ? addNode(hadamardNode, cx, curY, 420, 40) : undefined
-  if (hadamardLn) curY += 40 + 20
+  const hadamardLn = hadamardNode ? addNode(hadamardNode, cx, curY, 340, 38) : undefined
+  if (hadamardLn) curY += 38 + 20
   const actLn = actNode ? addNode(actNode, cx - 160, curY, 305, 40) : undefined
   const upLn = upNode ? addNode(upNode, cx + 160, curY, 305, 48) : undefined
   curY += 40 + 20
@@ -824,7 +824,7 @@ function computePureVisionLayout(root: SemanticNode, spec: ArchSpec, state: Work
     y += 48 + 30
   }
 
-  const outerTop = Math.max(150, (postNormLn ? postNormLn.topY : blkTop) - 34)
+  const outerTop = (headLn ? headLn.topY : postNormLn ? postNormLn.topY : blkTop) - 34
   const outerBot = y + 12
 
   // Image input outside bottom of outer container
@@ -947,7 +947,7 @@ function computePureVisionLayout(root: SemanticNode, spec: ArchSpec, state: Work
   const hasMagnified = magnifiedInsets.length > 0
   const maxInsetBot = magnifiedInsets.reduce((m, mi) => Math.max(m, mi.y + mi.height), 0)
   const totalWidth = hasMagnified ? 1600 : 1080
-  const totalHeight = Math.max(imgY + 120, maxInsetBot + 80)
+  const totalHeight = Math.max(imgY + 150, maxInsetBot + 90)
 
   return {
     width: totalWidth,
@@ -1012,7 +1012,7 @@ function computeVlmLayout(root: SemanticNode, spec: ArchSpec, state: WorkspaceSt
   const magnifiedInsets: MagnifiedInset[] = []
   const internalEdges: DataflowEdge[] = []
 
-  const llmCx = isCrossAttn ? 660 : 520
+  const llmCx = isCrossAttn ? 740 : 520
   const blkW = 460
   const blkX = llmCx - blkW / 2
 
@@ -1089,8 +1089,8 @@ function computeVlmLayout(root: SemanticNode, spec: ArchSpec, state: WorkspaceSt
       spineEdges.push({ fromId: tokLn.id, toId: embLn.id, fromX: llmCx, fromY: tokLn.topY, toX: llmCx, toY: embLn.bottomY + 3 })
     }
 
-    // Left Vision Tower at visCx = 185 (right edge <= 346, well clear of LLM outer left edge 390)
-    const visCx = 185
+    // Left Vision Tower at visCx = 250 (clear left brace margin & separation from LLM tower)
+    const visCx = 250
     const visBlkW = 290
     let vy = llmBlkTop + 10
 
@@ -1188,18 +1188,18 @@ function computeVlmLayout(root: SemanticNode, spec: ArchSpec, state: WorkspaceSt
     }
   } else {
     // Token-Concat VLM (Qwen2.5-VL, LLaVA, Gemma 3, PaliGemma, Pixtral, InternVL)
-    const fusionLn = mmFusionNode ? makeLayouted(mmFusionNode, llmCx, y, 360, 50) : undefined
+    const fusionLn = mmFusionNode ? makeLayouted(mmFusionNode, llmCx, y, 450, 52) : undefined
     if (fusionLn) {
       rootNodes.push(fusionLn)
       allNodes.set(fusionLn.id, fusionLn)
       if (llmBotNode) {
         spineEdges.push({ fromId: fusionLn.id, toId: llmBotNode.id, fromX: llmCx, fromY: fusionLn.topY, toX: llmCx, toY: llmBotNode.bottomY + 3 })
       }
-      y += 50 + 48
+      y += 52 + 48
     }
 
-    const visCx = 270
-    const txtCx = 770
+    const visCx = 255
+    const txtCx = 785
     const visBlkW = 340
 
     // Right Branch: Text Embed + Text Tokens
@@ -1317,8 +1317,8 @@ function computeVlmLayout(root: SemanticNode, spec: ArchSpec, state: WorkspaceSt
     }
   }
 
-  // 3. Stage-Aware Magnified Insets on the right (x = 990)
-  const insetX = 990
+  // 3. Stage-Aware Magnified Insets on the right (clear routing channel right of LLM tower)
+  const insetX = isCrossAttn ? 1060 : 1040
   const insetW = 700
   const llmAttnSemantic = llmBlock?.children?.find(c => c.kind === 'attention' || c.kind === 'cross_attention')
   const llmFfnSemantic = llmBlock?.children?.find(c => c.kind === 'ffn' || c.kind === 'moe')
@@ -1336,7 +1336,7 @@ function computeVlmLayout(root: SemanticNode, spec: ArchSpec, state: WorkspaceSt
       expandedIds: state.expandedIds,
       insetX,
       insetW,
-      initialTopY: 180,
+      initialTopY: Math.max(160, llmStack.ffnLayouted.y - 30),
       sourceNode: llmStack.ffnLayouted,
       sourceSemantic: llmFfnSemantic,
       sourceRightX: blkX + blkW,
@@ -1357,7 +1357,7 @@ function computeVlmLayout(root: SemanticNode, spec: ArchSpec, state: WorkspaceSt
       expandedIds: state.expandedIds,
       insetX,
       insetW,
-      initialTopY: 420,
+      initialTopY: Math.max(380, llmStack.attnLayouted.y - 24),
       sourceNode: llmStack.attnLayouted,
       sourceSemantic: llmAttnSemantic,
       sourceRightX: blkX + blkW,
@@ -1377,7 +1377,7 @@ function computeVlmLayout(root: SemanticNode, spec: ArchSpec, state: WorkspaceSt
       expandedIds: state.expandedIds,
       insetX,
       insetW,
-      initialTopY: 700,
+      initialTopY: Math.max(660, projLn.y - 24),
       sourceNode: projLn,
       sourceSemantic: projNode,
       sourceRightX: projLn.rightX,
@@ -1397,7 +1397,7 @@ function computeVlmLayout(root: SemanticNode, spec: ArchSpec, state: WorkspaceSt
       expandedIds: state.expandedIds,
       insetX,
       insetW,
-      initialTopY: 920,
+      initialTopY: Math.max(880, visAttnLn.y - 24),
       sourceNode: visAttnLn,
       sourceSemantic: visAttnSemantic,
       sourceRightX: visAttnLn.rightX,
@@ -1417,7 +1417,7 @@ function computeVlmLayout(root: SemanticNode, spec: ArchSpec, state: WorkspaceSt
       expandedIds: state.expandedIds,
       insetX,
       insetW,
-      initialTopY: 1120,
+      initialTopY: Math.max(1060, visFfnLn.y - 24),
       sourceNode: visFfnLn,
       sourceSemantic: visFfnSemantic,
       sourceRightX: visFfnLn.rightX,
@@ -1432,8 +1432,8 @@ function computeVlmLayout(root: SemanticNode, spec: ArchSpec, state: WorkspaceSt
   const hasMagnified = magnifiedInsets.length > 0
   const isMoeOverview = Boolean(llmStack.ffnLayouted?.kind === 'moe' && !llmStack.ffnLayouted.isExpanded)
 
-  const totalWidth = hasMagnified ? 1740 : isMoeOverview ? 1560 : 1100
-  const totalHeight = Math.max(maxRootBottom + 100, maxInsetBottom + 80)
+  const totalWidth = hasMagnified ? (isCrossAttn ? 1810 : 1790) : isMoeOverview ? 1560 : 1100
+  const totalHeight = Math.max(maxRootBottom + 155, maxInsetBottom + 90)
 
   const normTag =
     spec.norm_mode === 'sandwich'
@@ -1675,8 +1675,8 @@ export function computeDiagramLayout(
     allNodes.set(layoutedPosEmb.id, layoutedPosEmb)
   }
 
-  const outerTop = 165
-  const outerBot = embTop + embH + 44
+  const outerTop = layoutedHead.topY - 34
+  const outerBot = embTop + embH + 38
   const outerH = outerBot - outerTop
 
   const tokY = outerBot + 66
@@ -1716,18 +1716,18 @@ export function computeDiagramLayout(
   const isMoeOverview = Boolean(blockStack.ffnLayouted?.kind === 'moe' && !blockStack.ffnLayouted.isExpanded)
   const totalWidth = hasMagnified ? 1600 : isMoeOverview ? 1540 : 1100
   const maxInsetBottom = magnifiedInsets.reduce((m, mi) => Math.max(m, mi.y + mi.height), 0)
-  const towerBottom = tokY + tokH + 120
-  const totalHeight = hasMagnified ? Math.max(towerBottom + 160, maxInsetBottom + 80) : towerBottom
+  const towerBottom = tokY + tokH + 145
+  const totalHeight = hasMagnified ? Math.max(towerBottom + 120, maxInsetBottom + 90) : towerBottom
 
   // Callouts
   const callouts: DiagramLayout['callouts'] = []
   if (spec.vocab_size) {
     callouts.push({
-      x: cx + 190,
-      y: 148,
+      x: cx + 210,
+      y: Math.max(128, layoutedHead.topY - 96),
       lines: [[['Vocabulary size of ', ''], [vocabStr(spec.vocab_size), 'accent']]],
-      targetX: cx + 140,
-      targetY: 258,
+      targetX: cx + 145,
+      targetY: layoutedHead.y + 18,
     })
   }
 
@@ -1748,16 +1748,17 @@ export function computeDiagramLayout(
 
   if (blockStack.attnLayouted) {
     if (hasMagnified) {
+      const calloutH = headLines.length * 20
       callouts.push({
         x: 18,
-        y: 460,
+        y: Math.max(blkTop + 28, blockStack.attnLayouted.y - calloutH - 16),
         lines: headLines,
-        targetX: blkX,
-        targetY: blockStack.attnLayouted.y + 20,
+        targetX: blockStack.attnLayouted.leftX,
+        targetY: blockStack.attnLayouted.y + 18,
       })
     } else {
       callouts.push({
-        x: cx + 330,
+        x: cx + 335,
         y: embTop + 44,
         lines: headLines,
         targetX: cx + 152,
@@ -1769,7 +1770,7 @@ export function computeDiagramLayout(
   if (spec.context_length && blockStack.attnLayouted) {
     callouts.push({
       x: 18,
-      y: blkBot + 66,
+      y: blkBot + 72,
       lines: [
         [['Supported', '']],
         [['context length', '']],

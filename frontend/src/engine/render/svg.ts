@@ -76,6 +76,23 @@ export class SVG {
     this.line(cx, cy - r * 0.85, cx, cy + r * 0.85)
   }
 
+  /** Draw a left-facing curly brace `{` spanning `[topY, botY]` anchored with cusp at `x`. */
+  curlyBrace(x: number, topY: number, botY: number, w = 14, cls = 'brace'): void {
+    const midY = (topY + botY) / 2
+    const rx = x + w
+    const r = Math.min(w * 0.7, (botY - topY) * 0.14)
+    const d = [
+      `M ${rx} ${topY}`,
+      `Q ${x + w * 0.35} ${topY} ${x + w * 0.35} ${topY + r}`,
+      `L ${x + w * 0.35} ${midY - r}`,
+      `Q ${x + w * 0.35} ${midY} ${x - w * 0.15} ${midY}`,
+      `Q ${x + w * 0.35} ${midY} ${x + w * 0.35} ${midY + r}`,
+      `L ${x + w * 0.35} ${botY - r}`,
+      `Q ${x + w * 0.35} ${botY} ${rx} ${botY}`,
+    ].join(' ')
+    this.path(d, cls)
+  }
+
   otimesNode(cx: number, cy: number, r = 13): void {
     this.circle(cx, cy, r, 'plusc')
     const d = r * 0.4

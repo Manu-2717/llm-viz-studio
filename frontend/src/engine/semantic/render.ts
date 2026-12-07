@@ -1,5 +1,5 @@
 import { renderTensorScene, type DiagramCamera } from './tensorScene'
-import { SVG, escapeHtml } from '../render/svg'
+import { SVG, escapeHtml, fmtParams } from '../render/svg'
 import { accentFor, scopeId, stylesheet } from '../render/tokens'
 import { textWidth } from '../render/widths'
 import type { ArchSpec } from '../spec'
@@ -20,7 +20,7 @@ function attnLines(s: ArchSpec, n: LayoutedNode): [string, string][][] {
     if (mode === 'block_diagonal') {
       return [[['Bidirectional ', 'white'], ['Block-Diag', 'accent-dark']], [['self-attention', 'white']]]
     }
-    return [[['Bidirectional ', 'white'], ['Self-', 'accent-dark']], [['Attention', 'white']]]
+    return [[['Bidirectional', 'white']], [['Self-Attention', 'accent-dark']]]
   }
 
   const k = s.attention.kind
@@ -55,7 +55,9 @@ function displayName(name: string): string {
   for (const w of words) {
     if (/^\d+(\.\d+)?[bm]$/i.test(w)) {
       out.push(`(${w.toUpperCase()})`)
-    } else if (/^(gpt|gpt2|oss|glm|lfm|moe|ai|xl|vl|vit|clip)$/i.test(w)) {
+    } else if (/^vit$/i.test(w)) {
+      out.push('ViT')
+    } else if (/^(gpt|gpt2|oss|glm|lfm|moe|ai|xl|vl|clip)$/i.test(w)) {
       out.push(w.toUpperCase())
     } else if (w === w.toLowerCase()) {
       out.push(w.charAt(0).toUpperCase() + w.slice(1))
@@ -127,6 +129,12 @@ export function renderSemanticDiagram(
     const vLabel = vrbc.label || `${vrbc.numLayers} × Vision Blocks (Bidirectional)`
     const vSize = fitFontSize(vLabel, vrbc.w - 32, 15, true)
     g.text(vrbc.x + 16, vrbc.y + 26, vLabel, vSize, 'accent', 'start', 700)
+    if (vrbc.numLayers > 1) {
+      const braceBot = vrbc.y + vrbc.h - 16
+      const braceTop = Math.max(vrbc.y + 44, braceBot - 92)
+      g.curlyBrace(vrbc.x - 16, braceTop, braceBot, 13)
+      g.text(vrbc.x - 22, (braceTop + braceBot) / 2 + 7, `${vrbc.numLayers} ×`, 18, 'accent', 'end', 800)
+    }
   }
 
   // Draw LLM / Decoder Containers (if present)
@@ -140,6 +148,12 @@ export function renderSemanticDiagram(
     const lbl = rbc.label || `${rbc.numLayers} × Decoder blocks`
     const lblSize = fitFontSize(lbl, rbc.w - 36, 16, true)
     g.text(rbc.x + 18, rbc.y + 30, lbl, lblSize, 'accent', 'start', 700)
+    if (rbc.numLayers > 1) {
+      const braceBot = rbc.y + rbc.h - 18
+      const braceTop = Math.max(rbc.y + 48, braceBot - 104)
+      g.curlyBrace(rbc.x - 18, braceTop, braceBot, 14)
+      g.text(rbc.x - 24, (braceTop + braceBot) / 2 + 8, `${rbc.numLayers} ×`, 21, 'accent', 'end', 800)
+    }
   }
 
   function nodeAttrs(n: LayoutedNode): string {
@@ -148,10 +162,13 @@ export function renderSemanticDiagram(
     return `data-node-id="${escapeHtml(n.id)}" data-expandable="${n.is_expandable}" data-expanded="${n.isExpanded}" role="button" tabindex="0" aria-label="${escapeHtml(n.label)}" aria-pressed="${isSelected}" ${n.is_expandable ? `aria-expanded="${n.isExpanded}"` : ''} class="interactive-node node-kind-${n.kind} ${isSelected ? 'node-selected' : ''}"`
   }
 
-  // Render Residual Rails
+  // Render Residual Rails with smooth rounded corners
   for (const rail of layout.residualRails) {
-    g.path(`M ${rail.startCx} ${rail.startY} L ${rail.railX} ${rail.startY} L ${rail.railX} ${rail.endY}`)
-    g.arrow(rail.railX, rail.endY, rail.endCx, rail.endY)
+    const cr = Math.min(12, Math.abs(rail.startY - rail.endY) * 0.25, Math.abs(rail.railX - rail.startCx) * 0.25)
+    g.path(
+      `M ${rail.startCx} ${rail.startY} L ${rail.railX - cr} ${rail.startY} Q ${rail.railX} ${rail.startY} ${rail.railX} ${rail.startY - cr} L ${rail.railX} ${rail.endY + cr} Q ${rail.railX} ${rail.endY} ${rail.railX - cr} ${rail.endY}`
+    )
+    g.arrow(rail.railX - cr, rail.endY, rail.endCx, rail.endY)
   }
 
   // Render Nodes
@@ -164,12 +181,50 @@ export function renderSemanticDiagram(
 
   // Render Side Magnified Insets
   if (layout.magnifiedInsets && layout.magnifiedInsets.length > 0) {
+    const fusionNode = layout.rootNodes.find(n => n.kind === 'mm_fusion')
+    const rightTowerClearY =
+      layout.rootNodes.filter(n => n.cx > 600).reduce((m, n) => Math.max(m, n.bottomY), 1080) + 26
+    let vlmLeftIdx = 0
+
     for (const inset of layout.magnifiedInsets) {
-      g.raw(
-        `<polygon points="${inset.sourceX},${inset.sourceTopY} ${inset.x},${inset.y} ${inset.x},${inset.y + inset.height} ${inset.sourceX},${inset.sourceBottomY}" fill="rgba(15,23,42,0.035)" stroke="none" />`
-      )
-      g.leader(inset.sourceX, inset.sourceTopY, inset.x, inset.y)
-      g.leader(inset.sourceX, inset.sourceBottomY, inset.x, inset.y + inset.height)
+      const srcMidY = (inset.sourceTopY + inset.sourceBottomY) / 2
+      const insetMidY = inset.y + inset.height / 2
+      const isVlmLeftTower = spec.modality === 'vlm' && inset.sourceX < 600
+
+      if (isVlmLeftTower) {
+        const idx = vlmLeftIdx++
+        const corridorY = rightTowerClearY + idx * 14
+        const rightLaneX = inset.x - 16 - idx * 10
+        const cr = 10
+
+        const isProjector = inset.id === 'projector_magnified_inset' || (fusionNode ? srcMidY < fusionNode.bottomY : false)
+        if (isProjector) {
+          const srcNode = layout.rootNodes.find(
+            n => Math.abs(n.rightX - inset.sourceX) < 4 && srcMidY >= n.y && srcMidY <= n.bottomY
+          )
+          const exitX = srcNode ? srcNode.leftX : inset.sourceX
+          const leftMarginX = Math.max(18, (layout.visionOuterContainer?.x ?? 85) - 56 - idx * 8)
+          const signY = insetMidY < corridorY ? -1 : 1
+          g.raw(
+            `<path d="M ${exitX} ${srcMidY} L ${leftMarginX + cr} ${srcMidY} Q ${leftMarginX} ${srcMidY} ${leftMarginX} ${srcMidY + cr} L ${leftMarginX} ${corridorY - cr} Q ${leftMarginX} ${corridorY} ${leftMarginX + cr} ${corridorY} L ${rightLaneX - cr} ${corridorY} Q ${rightLaneX} ${corridorY} ${rightLaneX} ${corridorY + signY * cr} L ${rightLaneX} ${insetMidY - signY * cr} Q ${rightLaneX} ${insetMidY} ${rightLaneX + cr} ${insetMidY} L ${inset.x} ${insetMidY}" class="leader" fill="none" stroke-dasharray="6 5" />`
+          )
+          g.raw(`<circle cx="${exitX}" cy="${srcMidY}" r="3.5" fill="#64748b" />`)
+        } else {
+          const gutterX = 445 + idx * 18
+          const signY = insetMidY < corridorY ? -1 : 1
+          g.raw(
+            `<path d="M ${inset.sourceX} ${srcMidY} L ${gutterX - cr} ${srcMidY} Q ${gutterX} ${srcMidY} ${gutterX} ${srcMidY + cr} L ${gutterX} ${corridorY - cr} Q ${gutterX} ${corridorY} ${gutterX + cr} ${corridorY} L ${rightLaneX - cr} ${corridorY} Q ${rightLaneX} ${corridorY} ${rightLaneX} ${corridorY + signY * cr} L ${rightLaneX} ${insetMidY - signY * cr} Q ${rightLaneX} ${insetMidY} ${rightLaneX + cr} ${insetMidY} L ${inset.x} ${insetMidY}" class="leader" fill="none" stroke-dasharray="6 5" />`
+          )
+          g.raw(`<circle cx="${inset.sourceX}" cy="${srcMidY}" r="3.5" fill="#64748b" />`)
+        }
+        g.raw(`<circle cx="${inset.x}" cy="${insetMidY}" r="3.5" fill="${accent}" />`)
+      } else {
+        g.raw(
+          `<polygon points="${inset.sourceX},${inset.sourceTopY} ${inset.x},${inset.y} ${inset.x},${inset.y + inset.height} ${inset.sourceX},${inset.sourceBottomY}" fill="rgba(15,23,42,0.022)" stroke="none" />`
+        )
+        g.leader(inset.sourceX, inset.sourceTopY, inset.x, inset.y)
+        g.leader(inset.sourceX, inset.sourceBottomY, inset.x, inset.y + inset.height)
+      }
 
       g.rect(inset.x, inset.y, inset.width, inset.height, 22, 'inset-accent')
       const insetTitleSize = fitFontSize(inset.title, inset.width - 36, 16, true)
@@ -194,9 +249,31 @@ export function renderSemanticDiagram(
       } else if (Math.abs(edge.fromY - edge.toY) < 12) {
         g.arrow(edge.fromX, edge.fromY, edge.toX, edge.toY, cls, headSize)
       } else {
-        const midY = (edge.fromY + edge.toY) / 2
-        g.path(`M ${edge.fromX} ${edge.fromY} C ${edge.fromX} ${midY}, ${edge.toX} ${midY}, ${edge.toX} ${edge.toY + headSize}`, cls)
-        g.arrow(edge.toX, edge.toY + headSize, edge.toX, edge.toY, cls, headSize)
+        const dx = Math.abs(edge.toX - edge.fromX)
+        const dy = Math.abs(edge.toY - edge.fromY)
+        const signX = edge.toX > edge.fromX ? 1 : -1
+        const signY = edge.toY > edge.fromY ? 1 : -1
+        if (dy > headSize + 8) {
+          const horizY = edge.toY > edge.fromY
+            ? Math.min(edge.toY - headSize - 4, (edge.fromY + edge.toY) / 2)
+            : Math.max(edge.toY + headSize + 4, (edge.fromY + edge.toY) / 2)
+          const seg1 = Math.abs(horizY - edge.fromY)
+          const seg2 = Math.abs(edge.toY - horizY) - headSize
+          const r = Math.min(8, dx * 0.4, seg1 * 0.85, Math.max(0, seg2 * 0.85))
+          if (r >= 2) {
+            const p = `M ${edge.fromX} ${edge.fromY} L ${edge.fromX} ${horizY - signY * r} Q ${edge.fromX} ${horizY} ${edge.fromX + signX * r} ${horizY} L ${edge.toX - signX * r} ${horizY} Q ${edge.toX} ${horizY} ${edge.toX} ${horizY + signY * r} L ${edge.toX} ${edge.toY - signY * headSize}`
+            g.path(p, cls)
+            g.arrow(edge.toX, edge.toY - signY * headSize, edge.toX, edge.toY, cls, headSize)
+          } else {
+            const midY = (edge.fromY + edge.toY) / 2
+            g.path(`M ${edge.fromX} ${edge.fromY} C ${edge.fromX} ${midY}, ${edge.toX} ${midY}, ${edge.toX} ${edge.toY - signY * headSize}`, cls)
+            g.arrow(edge.toX, edge.toY - signY * headSize, edge.toX, edge.toY, cls, headSize)
+          }
+        } else {
+          const midY = (edge.fromY + edge.toY) / 2
+          g.path(`M ${edge.fromX} ${edge.fromY} C ${edge.fromX} ${midY}, ${edge.toX} ${midY}, ${edge.toX} ${edge.toY - signY * headSize}`, cls)
+          g.arrow(edge.toX, edge.toY - signY * headSize, edge.toX, edge.toY, cls, headSize)
+        }
       }
 
       if (edge.label) {
@@ -204,7 +281,9 @@ export function renderSemanticDiagram(
         const midX = (edge.fromX + edge.toX) / 2 + (isHoriz ? 0 : edge.fromX !== edge.toX ? 10 : 12)
         const midY = (edge.fromY + edge.toY) / 2 + (isHoriz ? -10 : 4)
         const anchor = isHoriz ? 'middle' : 'start'
-        g.text(midX, midY, edge.label, 11, 'mono', anchor, 600)
+        g.raw(
+          `<text x="${midX}" y="${midY}" text-anchor="${anchor}" class="mono" font-size="11" font-weight="600" stroke="#ffffff" stroke-width="5" paint-order="stroke" stroke-linejoin="round">${escapeHtml(edge.label)}</text>`
+        )
       }
     }
   }
@@ -265,12 +344,18 @@ export function renderSemanticDiagram(
     }
   }
 
-  // Callouts & Dotted Leaders
+  // Callouts & Dotted Leaders (anchor from right edge when callout sits left of its target)
   for (const c of layout.callouts) {
+    let maxW = 0
     for (let i = 0; i < c.lines.length; i++) {
       g.richText(c.x, c.y + i * 30, c.lines[i], 21, 'start')
+      const lineStr = c.lines[i].map(([t]) => t).join('')
+      maxW = Math.max(maxW, textWidth(lineStr, 21, true))
     }
-    g.leader(c.x - 10, c.y + 10, c.targetX, c.targetY)
+    const isLeftSide = c.targetX > c.x + 80
+    const startX = isLeftSide ? c.x + Math.min(maxW + 8, 175) : c.x - 10
+    const startY = isLeftSide ? c.y - 8 : c.y + 10
+    g.leader(startX, startY, c.targetX, c.targetY)
   }
 
   const id = scopeId(accent)
@@ -309,9 +394,9 @@ function renderNode(
     g.rect(n.x, n.y, n.width, n.height, 16, boxCls)
     const al = attnLines(spec, n)
     const compact = n.width < 300 || n.height < 90
-    const baseSize = compact ? 16 : (n.isExpanded ? 20.5 : 23)
-    const startY = compact ? (n.isExpanded ? n.y + 46 : n.y + 34) : (n.isExpanded ? n.y + 50 : n.y + 40)
-    const lineStep = compact ? 22 : (n.isExpanded ? 26 : 30)
+    const baseSize = compact ? 16 : (n.isExpanded ? 20 : 22)
+    const startY = compact ? (n.isExpanded ? n.y + 44 : n.y + 34) : (n.isExpanded ? n.y + 48 : n.y + 40)
+    const lineStep = compact ? 22 : (n.isExpanded ? 25 : 30)
     for (let i = 0; i < al.length; i++) {
       const fullLine = al[i].map(([t]) => t).join('')
       const sz = fitFontSize(fullLine, n.width - 28, baseSize, false)
@@ -319,12 +404,12 @@ function renderNode(
     }
 
     if (n.isExpanded) {
-      const tagW = compact ? 72 : 96
+      const tagW = compact ? 68 : 90
       const tagX = n.rightX - tagW - 8
-      g.rect(tagX, n.y + 8, tagW, 18, 5, 'pill')
-      g.text(tagX + tagW / 2, n.y + 20, compact ? 'DETAIL ▶' : 'DETAIL VIEW ▶', 9, 'accent', 'middle', 700)
+      g.rect(tagX, n.y + 6, tagW, 16, 4, 'pill')
+      g.text(tagX + tagW / 2, n.y + 17, compact ? 'DETAIL ▶' : 'DETAIL VIEW ▶', 8.5, 'accent', 'middle', 700)
       if (isInteractive) {
-        g.text(tagX - 11, n.y + 22, '−', 17, 'white', 'middle', 700)
+        g.text(tagX - 10, n.y + 19, '−', 15, 'white', 'middle', 700)
       }
     } else if (n.is_expandable && isInteractive) {
       g.text(n.rightX - 18, n.y + 22, '+', 19, 'white', 'middle', 700)
@@ -431,6 +516,31 @@ function renderNode(
   }
 }
 
+function childPillClass(kind: LayoutedNode['kind']): string {
+  if (
+    kind === 'norm_1' ||
+    kind === 'norm_2' ||
+    kind === 'post_attn_norm' ||
+    kind === 'post_ffn_norm' ||
+    kind === 'q_norm' ||
+    kind === 'k_norm' ||
+    kind === 'qk_norm' ||
+    kind === 'mla_norm' ||
+    kind === 'vision_norm_1' ||
+    kind === 'vision_norm_2'
+  ) {
+    return 'pill-norm'
+  }
+  if (kind === 'act_op' || kind === 'hadamard_op') return 'pill-act'
+  if (kind === 'attn_scores' || kind === 'softmax_op' || kind === 'softmax_bidir_op' || kind === 'attn_context') {
+    return 'pill-attn-core'
+  }
+  if (kind === 'rope_op' || kind === 'mrope_op' || kind === 'rope_2d_op' || kind === 'decoupled_rope') return 'pill-rope'
+  if (kind === 'spatial_merge' || kind === 'pixel_unshuffle' || kind === 'avg_pool_2d') return 'pill-adapter'
+  if (kind === 'moe_router') return 'pill-router'
+  return 'pill'
+}
+
 /**
  * Render child pills inside an expanded module with spacious layout and zero overlap
  */
@@ -440,7 +550,7 @@ function renderChildPill(
   nodeAttrs: (n: LayoutedNode) => string
 ): void {
   g.raw(`<g ${nodeAttrs(ch)} id="${escapeHtml(ch.id)}">`)
-  g.rect(ch.x, ch.y, ch.width, ch.height, 10, 'pill')
+  g.rect(ch.x, ch.y, ch.width, ch.height, 10, childPillClass(ch.kind))
 
   const badge = ch.badge
   const badgeW = badge ? Math.max(48, badge.length * 7 + 10) : 0
@@ -499,49 +609,75 @@ function renderChildPill(
 }
 
 /**
- * Draw MoE Inset on the right side of the tower in Preset 1 overview
+ * Draw MoE Inset on the right side of the tower in Preset 1 overview (Raschka layout)
  */
 function drawMoeInset(g: SVG, s: ArchSpec, startX: number, startY: number): void {
   const moe = s.moe!
   const ix = Math.max(890, startX + 70)
-  const iy = startY - 140
-  const iw = 570
-  const ih = 340
+  const iy = startY - 175
+  const iw = 580
+  const ih = 390
 
-  g.rect(ix, iy, iw, ih, 24, 'inset')
+  g.rect(ix, iy, iw, ih, 24, 'inset-accent')
   g.leader(startX + 10, startY, ix, startY)
 
-  g.text(ix + iw / 2, iy + 36, `MoE: ${moe.num_experts} Experts (Top-${moe.experts_per_tok})`, 22, 'accent', 'middle', 700)
+  g.text(ix + iw / 2, iy + 36, `MoE: ${moe.num_experts} Experts (Top-${moe.experts_per_tok})`, 21, 'accent', 'middle', 700)
 
-  const rW = 240
-  const rH = 44
-  g.rect(ix + iw / 2 - rW / 2, iy + 60, rW, rH, 12, 'router')
-  g.text(ix + iw / 2, iy + 88, 'MoE Gating Router', 18, 'white', 'middle', 600)
+  const sumCx = ix + iw / 2
+  const sumY = iy + 78
+  g.arrow(sumCx, sumY - 15, sumCx, iy + 46, 'flow', 10)
+  g.plusNode(sumCx, sumY, 15)
 
-  const expY = iy + 140
-  const expW = 100
-  const expH = 40
-  const numShow = Math.min(4, moe.num_experts)
-  const totalW = numShow * expW + (numShow - 1) * 16
-  const startExpX = ix + iw / 2 - totalW / 2
+  const expY = iy + 126
+  const expW = 104
+  const expH = 38
+  const rY = iy + 226
+  const rW = 220
+  const rH = 42
 
-  for (let i = 0; i < numShow; i++) {
-    const ex = startExpX + i * (expW + 16)
+  const numShow = Math.min(3, moe.num_experts)
+  const slots = numShow >= 3 ? [0, 1, -1, moe.num_experts - 1] : Array.from({ length: numShow }, (_, i) => i)
+  const slotW = 116
+  const totalSlotsW = slots.length * slotW
+  const slotStartX = sumCx - totalSlotsW / 2
+
+  for (let idx = 0; idx < slots.length; idx++) {
+    const sx = slotStartX + idx * slotW + slotW / 2
+    const expIdx = slots[idx]
+    if (expIdx === -1) {
+      g.text(sx, expY + 24, '· · ·', 20, 'accent', 'middle', 700)
+      continue
+    }
+    const ex = sx - expW / 2
     g.rect(ex, expY, expW, expH, 8, 'moepill')
-    g.text(ex + expW / 2, expY + 25, `Expert ${i + 1}`, 14, '', 'middle', 500)
-    g.arrow(ix + iw / 2, iy + 104, ex + expW / 2, expY)
+    g.text(sx, expY + 24, `Expert ${expIdx + 1}`, 13.5, '', 'middle', 600)
+    // Numbered expert index tag (1 .. N)
+    const tagW = String(expIdx + 1).length > 2 ? 32 : 24
+    g.rect(sx - tagW / 2, expY + expH - 7, tagW, 17, 4, idx === 0 ? 'tagdark' : 'tagaccent')
+    g.text(sx, expY + expH + 5, `${expIdx + 1}`, 10.5, 'white', 'middle', 700)
+
+    g.arrow(sx, expY, sumCx + (sx < sumCx ? -12 : sx > sumCx ? 12 : 0), sumY + 13, 'flow', 9)
+    g.arrow(sumCx + (sx < sumCx ? -44 : sx > sumCx ? 44 : 0), rY, sx, expY + expH + 13, 'flow', 9)
   }
 
-  if (moe.num_experts > 4) {
-    g.text(ix + iw / 2, expY + 70, `… and ${moe.num_experts - 4} more routed experts …`, 15, 'mono', 'middle')
-  }
+  g.rect(sumCx - rW / 2, rY, rW, rH, 12, 'router')
+  g.text(sumCx, rY + 27, 'MoE Gating Router', 16.5, 'white', 'middle', 600)
 
+  let metaY = rY + rH + 34
   if (moe.shared_experts && moe.shared_experts > 0) {
-    const sW = 280
-    const sH = 42
-    g.rect(ix + iw / 2 - sW / 2, iy + ih - 60, sW, sH, 10, 'pill')
-    g.text(ix + iw / 2, iy + ih - 34, `+ ${moe.shared_experts} Shared Expert (Always Active)`, 15, 'accent', 'middle', 600)
+    const sW = 290
+    const sH = 36
+    g.rect(sumCx - sW / 2, metaY - 22, sW, sH, 10, 'pill')
+    g.text(sumCx, metaY, `+ ${moe.shared_experts} Shared Expert (Always Active)`, 14, 'accent', 'middle', 600)
+    metaY += 34
   }
+  const activeStr = s.active_params ? fmtParams(s.active_params) : null
+  const totalStr = s.total_params ? fmtParams(s.total_params) : null
+  const savings =
+    activeStr && totalStr
+      ? `Active: ${activeStr} / ${totalStr} total · ${moe.experts_per_tok} routed${moe.shared_experts ? ` + ${moe.shared_experts} shared` : ''}`
+      : `${moe.experts_per_tok} of ${moe.num_experts} experts active per token`
+  g.text(sumCx, Math.min(iy + ih - 14, metaY + 10), savings, 13, 'mono', 'middle', 600)
 }
 
 function workspaceStyles(id: string): string {
@@ -552,6 +688,13 @@ function workspaceStyles(id: string): string {
     #${id} .visionouter { fill: #f8fafc; stroke: #c7d2fe; stroke-width: 1.5; }
     #${id} .visionblockc { fill: #eef2ff; stroke: #a5b4fc; stroke-width: 1.5; }
     #${id} .pill, #${id} .plusc { stroke: #94a3b8; stroke-width: 1.5; }
+    #${id} .pill-norm { fill: #f0f9ff; stroke: #7dd3fc; stroke-width: 1.5; }
+    #${id} .pill-act { fill: #fffbeb; stroke: #fcd34d; stroke-width: 1.5; }
+    #${id} .pill-attn-core { fill: #fef9c3; stroke: #eab308; stroke-width: 1.5; }
+    #${id} .pill-rope { fill: #f8fafc; stroke: #94a3b8; stroke-width: 1.5; }
+    #${id} .pill-adapter { fill: #f5f3ff; stroke: #c4b5fd; stroke-width: 1.5; }
+    #${id} .pill-router { fill: #eff6ff; stroke: #60a5fa; stroke-width: 1.6; }
+    #${id} .brace { stroke: #475569; stroke-width: 2.2; fill: none; stroke-linecap: round; }
     #${id} .attnbox { fill: #164e63; stroke: #164e63; }
     #${id} .visionbox { fill: #312e81; stroke: #312e81; }
     #${id} .crossattnbox { fill: #0f766e; stroke: #0f766e; }

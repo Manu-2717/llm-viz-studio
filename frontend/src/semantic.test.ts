@@ -854,5 +854,55 @@ describe('Multimodal VLMs (Gemma 3, Qwen2.5-VL, Llama-3.2-Vision) across Presets
     expect(svg).toContain('Hybrid Sliding/Full')
     expect(svg).toContain('Sliding')
     expect(svg).toContain('W=1024')
+    expect(svg).toContain('class="brace"')
+    expect(svg).toContain('pill-norm')
+    expect(svg).toContain('pill-attn-core')
+    expect(svg).toContain('pill-act')
+  })
+
+  it('renders MoE active-vs-total summary and routes VLM left-tower insets cleanly around the text tower', () => {
+    const moeSpec = parseConfig({
+      architectures: ['MixtralForCausalLM'],
+      model_type: 'mixtral',
+      hidden_size: 4096,
+      num_hidden_layers: 32,
+      num_attention_heads: 32,
+      num_key_value_heads: 8,
+      intermediate_size: 14336,
+      num_local_experts: 8,
+      num_experts_per_tok: 2,
+      vocab_size: 32000,
+    }, 'mistralai/Mixtral-8x7B-v0.1')
+    const moeTree = buildSemanticTree(moeSpec, [], 0, 0)
+    const moeLayout = computeDiagramLayout(moeTree, moeSpec, baseState({ preset: 1 }))
+    const moeSvg = renderSemanticDiagram(moeLayout, moeSpec, baseState({ preset: 1 }))
+    expect(moeSvg).toContain('MoE: 8 Experts (Top-2)')
+    expect(moeSvg).toContain('routed')
+    expect(moeSvg).toContain('class="brace"')
+
+    const vlmSpec = parseConfig({
+      architectures: ['Qwen2_5_VLForConditionalGeneration'],
+      model_type: 'qwen2_5_vl',
+      text_config: {
+        hidden_size: 2048,
+        num_hidden_layers: 36,
+        num_attention_heads: 16,
+        num_key_value_heads: 2,
+        intermediate_size: 11008,
+        vocab_size: 151936,
+      },
+      vision_config: {
+        hidden_size: 1280,
+        depth: 32,
+        num_heads: 16,
+        intermediate_size: 3420,
+        patch_size: 14,
+      },
+    }, 'Qwen/Qwen2.5-VL-3B-Instruct')
+    const vlmTree = buildSemanticTree(vlmSpec, [], 0, 0)
+    const vlmLayout = computeDiagramLayout(vlmTree, vlmSpec, baseState({ preset: 2, activeStage: 'vision' }))
+    const vlmSvg = renderSemanticDiagram(vlmLayout, vlmSpec, baseState({ preset: 2, activeStage: 'vision' }))
+    expect(vlmSvg).toContain('<circle cx=')
+    expect(vlmSvg).not.toContain('Self-\n')
   })
 })

@@ -85,6 +85,13 @@ function rules(accent: string): string {
   .white { fill: #ffffff; }
   .surface { fill: ${CANVAS}; }
   .pill { fill: ${PILL}; stroke: ${INK}; stroke-width: 2.5; }
+  .pill-norm { fill: #f0f9ff; stroke: #0284c7; stroke-width: 2; }
+  .pill-act { fill: #fffbeb; stroke: #d97706; stroke-width: 2; }
+  .pill-attn-core { fill: #fef9c3; stroke: #a16207; stroke-width: 2; }
+  .pill-rope { fill: #f8fafc; stroke: #475569; stroke-width: 2; }
+  .pill-adapter { fill: #f5f3ff; stroke: #7c3aed; stroke-width: 2; }
+  .pill-router { fill: #eff6ff; stroke: ${accent}; stroke-width: 2; }
+  .brace { stroke: ${INK}; stroke-width: 2.6; fill: none; stroke-linecap: round; }
   .outer { fill: ${OUTER_GRAY}; stroke: ${INK}; stroke-width: 2.5; }
   .blockc { fill: ${blockTint(accent)}; stroke: ${INK}; stroke-width: 2.5; }
   .attnbox { fill: ${ATTN_DARK}; stroke: ${INK}; stroke-width: 2.5; }
