@@ -16,6 +16,7 @@ import {
 import type { WorkspaceState } from '../semantic/types'
 import TensorVolume from '../../visualization/inference/TensorVolume'
 import InferenceWalkthrough from '../../visualization/inference/InferenceWalkthrough'
+import { stepTourClock, type TourClockState } from '../../visualization/diagram/Scene3DCanvas'
 
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -548,5 +549,30 @@ describe('TensorVolume & InferenceWalkthrough UI', () => {
 
     await act(async () => root.unmount())
     container.remove()
+  })
+
+  it('freezes 3D tour animation phase immediately when paused and resumes seamlessly from the paused frame', () => {
+    const clock: TourClockState = {
+      lastStageKey: '',
+      stageT0Ms: 0,
+      pausedFrac: 0.35,
+      wasPlaying: false,
+    }
+
+    // Initial paused load on a stage shows a static frame that does not drift over time
+    expect(stepTourClock(clock, 'embed:0', false, 1000, 2.0)).toEqual({ s: 0.35, stepChanged: true })
+    expect(stepTourClock(clock, 'embed:0', false, 5000, 2.0)).toEqual({ s: 0.35, stepChanged: false })
+
+    // Press Play at t=6000ms -> advances smoothly from 0.35 over playDur=2.0s
+    expect(stepTourClock(clock, 'embed:0', true, 6000, 2.0).s).toBeCloseTo(0.35, 4)
+    expect(stepTourClock(clock, 'embed:0', true, 6500, 2.0).s).toBeCloseTo(0.60, 4)
+
+    // Press Pause at t=6500ms -> remains frozen at 0.60 regardless of how much wall-clock time elapses
+    expect(stepTourClock(clock, 'embed:0', false, 6500, 2.0).s).toBeCloseTo(0.60, 4)
+    expect(stepTourClock(clock, 'embed:0', false, 15000, 2.0).s).toBeCloseTo(0.60, 4)
+
+    // Resume Play at t=20000ms -> resumes seamlessly from 0.60
+    expect(stepTourClock(clock, 'embed:0', true, 20000, 2.0).s).toBeCloseTo(0.60, 4)
+    expect(stepTourClock(clock, 'embed:0', true, 20400, 2.0).s).toBeCloseTo(0.80, 4)
   })
 })

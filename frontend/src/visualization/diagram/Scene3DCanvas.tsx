@@ -39,6 +39,44 @@ import { narrateStage } from './scene3dNarration'
 
 export type { FlowStage, FlowToken, VisionPatchGrid }
 
+export interface TourClockState {
+  lastStageKey: string
+  stageT0Ms: number
+  pausedFrac: number
+  wasPlaying: boolean
+}
+
+/**
+ * Advances or freezes the 3D tour playback phase across step transitions and Play/Pause toggles.
+ */
+export function stepTourClock(
+  clock: TourClockState,
+  stageKey: string,
+  isPlaying: boolean,
+  nowMs: number,
+  playDurSec: number,
+): { s: number; stepChanged: boolean } {
+  const durSec = Math.max(0.1, playDurSec)
+  const stepChanged = stageKey !== clock.lastStageKey
+  if (stepChanged) {
+    clock.lastStageKey = stageKey
+    clock.stageT0Ms = nowMs
+    clock.pausedFrac = isPlaying ? 0 : 0.35
+  } else if (clock.wasPlaying !== isPlaying) {
+    if (isPlaying) {
+      clock.stageT0Ms = nowMs - Math.min(0.95, clock.pausedFrac) * durSec * 1000
+    } else {
+      clock.pausedFrac = Math.min(0.9999, Math.max(0, (nowMs - clock.stageT0Ms) / 1000 / durSec))
+    }
+  }
+  clock.wasPlaying = isPlaying
+
+  const s = isPlaying
+    ? Math.min(0.9999, Math.max(0, (nowMs - clock.stageT0Ms) / 1000 / durSec))
+    : clock.pausedFrac
+  return { s, stepChanged }
+}
+
 export interface Scene3DCanvasProps {
   layout: DiagramLayout
   spec: ArchSpec
@@ -744,10 +782,12 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
     // ---------------- animation loop ----------------
     let raf = 0
     let last = performance.now()
-    let stageT0 = performance.now()
-    let pausedElapsedSec = 0
-    let wasPlaying = false
-    let lastStageKey = ''
+    const tourClock: TourClockState = {
+      lastStageKey: '',
+      stageT0Ms: last,
+      pausedFrac: 0.35,
+      wasPlaying: false,
+    }
     let lastCascadeIdx = -1
     let lastCascadeChunk = -1
     const tmpA = new THREE.Vector3()
@@ -798,25 +838,7 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
         const stageKey = isTour && stage ? `${stage.id}:${L.stageIdx}` : ''
         const speed = Math.max(0.25, L.playbackSpeed || 1)
         const dwell = Math.max(0.5, stage?.dwell ?? 1)
-        if (stageKey !== lastStageKey) {
-          lastStageKey = stageKey
-          stageT0 = now
-          pausedElapsedSec = 0
-          lastCascadeIdx = -1
-          lastCascadeChunk = -1
-        } else if (wasPlaying !== L.isPlaying) {
-          // Preserve timeline phase when toggling Play <-> Pause on the same step.
-          const playDur = (2.35 * dwell) / speed
-          const loopDur = (3.8 * dwell) / speed
-          if (L.isPlaying) {
-            const frac = (pausedElapsedSec / loopDur) % 1.15
-            stageT0 = now - Math.min(0.95, frac) * playDur
-          } else {
-            const frac = Math.min(0.9999, (now - stageT0) / 1000 / playDur)
-            pausedElapsedSec = frac * loopDur
-          }
-        }
-        wasPlaying = L.isPlaying
+        const playDur = (2.35 * dwell) / speed
         const flow = stage ? c.atlas.flows.get(stage.id) : undefined
         const animator = flow ? resolveFlowAnimator(flow, L.spec) : null
         const filterActive = !isTour && L.stageFilter !== 'all'
@@ -826,12 +848,11 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
 
         let s = 0
         if (isTour) {
-          if (L.isPlaying) {
-            const elapsedPlay = (now - stageT0) / 1000
-            s = Math.min(0.9999, elapsedPlay / ((2.35 * dwell) / speed))
-          } else {
-            pausedElapsedSec += realDt
-            s = Math.min(0.9999, (pausedElapsedSec / ((3.8 * dwell) / speed)) % 1.15)
+          const clockStep = stepTourClock(tourClock, stageKey, L.isPlaying, now, playDur)
+          s = clockStep.s
+          if (clockStep.stepChanged) {
+            lastCascadeIdx = -1
+            lastCascadeChunk = -1
           }
         }
 
@@ -921,7 +942,8 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
           if (rt.labelMat) rt.labelMat.opacity = 1 - rt.dim * 0.85
           if (rt.halo) {
             const hm = rt.halo.material as THREE.MeshBasicMaterial
-            hm.opacity = dst.has(id) ? 0.2 + 0.08 * Math.sin(now / 260) : Math.max(0, hm.opacity - dt)
+            const targetHalo = isTour && !L.isPlaying ? 0.24 : 0.2 + 0.08 * Math.sin(now / 260)
+            hm.opacity = dst.has(id) ? targetHalo : Math.max(0, hm.opacity - dt)
             rt.halo.visible = hm.opacity > 0.01
           } else if (dst.has(id)) {
             ensureHalo(c, rt)
@@ -1062,7 +1084,7 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
         }
 
         // Arrows, streams and floating texts.
-        const pulse = 0.5 + 0.5 * Math.sin(now / 220)
+        const pulse = isTour && !L.isPlaying ? 0.5 : 0.5 + 0.5 * Math.sin(now / 220)
         for (const ar of c.arrows) {
           const on = Boolean(stage && ar.a.stages.includes(stage.id))
           const wave = Math.max(0, Math.sin(now / 650 + ar.a.from[1] / 26))
