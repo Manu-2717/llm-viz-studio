@@ -73,9 +73,14 @@ describe('homepage, curated Vision/VLM presets, and URL cleaner', () => {
     })
 
     const chipsText = () => Array.from(container.querySelectorAll('.example-chip code')).map(el => el.textContent)
+    expect(chipsText()).toContain('openbmb/MiniCPM5-15B-A2.5B')
     expect(chipsText()).toContain('google/vit-base-patch16-224')
     expect(chipsText()).toContain('Qwen/Qwen2.5-VL-7B-Instruct')
-    expect(chipsText()).toContain('meta-llama/Llama-3.2-11B-Vision-Instruct')
+    expect(chipsText()).toContain('Qwen/Qwen3-VL-30B-A3B-Instruct')
+    expect(chipsText()).toContain('mistralai/Mistral-Small-3.1-24B-Instruct-2503')
+    expect(chipsText()).not.toContain('meta-llama/Llama-3.1-8B-Instruct')
+    expect(chipsText()).not.toContain('google/gemma-3-4b-it')
+    expect(chipsText()).not.toContain('meta-llama/Llama-3.2-11B-Vision-Instruct')
 
     const tab = (label: string) =>
       Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(b => b.textContent === label)!
@@ -87,7 +92,7 @@ describe('homepage, curated Vision/VLM presets, and URL cleaner', () => {
 
     await act(async () => tab('Vision-Language (VLMs)').click())
     expect(chipsText()).toContain('Qwen/Qwen2.5-VL-7B-Instruct')
-    expect(chipsText()).toContain('google/gemma-3-4b-it')
+    expect(chipsText()).toContain('mistralai/Mistral-Small-3.1-24B-Instruct-2503')
     expect(chipsText()).not.toContain('google/vit-base-patch16-224')
 
     await act(async () => {

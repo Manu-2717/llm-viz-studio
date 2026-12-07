@@ -20,7 +20,7 @@ export const EXAMPLES: CuratedExample[] = [
   // LLMs
   { label: 'Qwen 3 (QK-Norm)', id: 'Qwen/Qwen3-0.6B', category: 'llm', tag: 'LLM' },
   { label: 'Qwen 2.5 (Dense GQA)', id: 'Qwen/Qwen2.5-1.5B-Instruct', category: 'llm', tag: 'LLM' },
-  { label: 'Llama 3.1 (GQA)', id: 'meta-llama/Llama-3.1-8B-Instruct', category: 'llm', tag: 'LLM' },
+  { label: 'MiniCPM5 (15B-A2.5B MoE)', id: 'openbmb/MiniCPM5-15B-A2.5B', category: 'llm', tag: 'MoE' },
   { label: 'DeepSeek-V3 (MLA + MoE)', id: 'deepseek-ai/DeepSeek-V3', category: 'llm', tag: 'MoE' },
   { label: 'Qwen 3 MoE', id: 'Qwen/Qwen3-30B-A3B', category: 'llm', tag: 'MoE' },
   // Pure Vision Encoders
@@ -29,9 +29,9 @@ export const EXAMPLES: CuratedExample[] = [
   { label: 'DINOv2 + Registers', id: 'facebook/dinov2-with-registers-base', category: 'vision', tag: 'Vision' },
   // Vision-Language Models (VLMs)
   { label: 'Qwen2.5-VL (Merger + M-RoPE)', id: 'Qwen/Qwen2.5-VL-7B-Instruct', category: 'vlm', tag: 'VLM' },
+  { label: 'Qwen3-VL-MoE (Merger + M-RoPE)', id: 'Qwen/Qwen3-VL-30B-A3B-Instruct', category: 'vlm', tag: 'VLM' },
+  { label: 'Mistral Small 3.1 (Pixtral VLM)', id: 'mistralai/Mistral-Small-3.1-24B-Instruct-2503', category: 'vlm', tag: 'VLM' },
   { label: 'LLaVA-1.5 (MLP Projector)', id: 'llava-hf/llava-1.5-7b-hf', category: 'vlm', tag: 'VLM' },
-  { label: 'Gemma 3 (AvgPool + Sandwich)', id: 'google/gemma-3-4b-it', category: 'vlm', tag: 'VLM' },
-  { label: 'Llama-3.2-Vision (Cross-Attn)', id: 'meta-llama/Llama-3.2-11B-Vision-Instruct', category: 'vlm', tag: 'VLM' },
 ]
 
 export function cleanModelId(raw: string): string | null {
