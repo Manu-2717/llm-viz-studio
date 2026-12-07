@@ -3,6 +3,7 @@ import {
   fetchArchSpec,
   fetchModelInventory,
   downloadArchitectureDiagram,
+  sanitizeExportFilename,
   svgToPngBlob,
   triggerDownload,
 } from '../../shared/api/api'
@@ -189,7 +190,26 @@ export default function DiagramView({ model }: { model: string }) {
 
   // Share Toast
   const [shareToast, setShareToast] = useState<{ message: string; isError: boolean } | null>(null)
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
+  const showShareToast = useCallback((message: string, isError: boolean, durationMs = 2800) => {
+    if (toastTimerRef.current !== null) {
+      clearTimeout(toastTimerRef.current)
+    }
+    setShareToast({ message, isError })
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null
+      setShareToast(null)
+    }, durationMs)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        clearTimeout(toastTimerRef.current)
+      }
+    }
+  }, [])
   // Model Comparison Modal State
   const [showCompareModal, setShowCompareModal] = useState(false)
   const [compareModel, setCompareModel] = useState('HuggingFaceTB/SmolLM2-1.7B')
@@ -835,7 +855,7 @@ export default function DiagramView({ model }: { model: string }) {
   const handleExportWorkspace = async (format: 'svg' | 'png') => {
     setShowExportMenu(false)
     if (!layout || !spec) return
-    const safeName = model.replace('/', '_')
+    const safeName = sanitizeExportFilename(model)
     const suffix = spatial ? 'workspace-3d' : 'workspace'
     try {
       if (format === 'svg') {
@@ -860,8 +880,7 @@ export default function DiagramView({ model }: { model: string }) {
       const blob = await svgToPngBlob(exportSvg, 2)
       triggerDownload(blob, `${safeName}-${suffix}.png`)
     } catch {
-      setShareToast({ message: 'Export failed on this browser — try SVG vector export.', isError: true })
-      setTimeout(() => setShareToast(null), 3000)
+      showShareToast('Export failed on this browser — try SVG vector export.', true, 3000)
     }
   }
 
@@ -870,8 +889,7 @@ export default function DiagramView({ model }: { model: string }) {
     try {
       await downloadArchitectureDiagram(model, mode, format, workspaceState)
     } catch {
-      setShareToast({ message: 'Export failed — please retry or use SVG export.', isError: true })
-      setTimeout(() => setShareToast(null), 3000)
+      showShareToast('Export failed — please retry or use SVG export.', true, 3000)
     }
   }
 
@@ -924,15 +942,15 @@ export default function DiagramView({ model }: { model: string }) {
         document.body.removeChild(ta)
       }
 
-      setShareToast(
+      showShareToast(
         copied
-          ? { message: 'Link copied to clipboard with exact view state.', isError: false }
-          : { message: 'URL updated in address bar (clipboard blocked by browser).', isError: true }
+          ? 'Link copied to clipboard with exact view state.'
+          : 'URL updated in address bar (clipboard blocked by browser).',
+        !copied,
+        2800
       )
-      setTimeout(() => setShareToast(null), 2800)
     } catch {
-      setShareToast({ message: 'Could not update share URL.', isError: true })
-      setTimeout(() => setShareToast(null), 2800)
+      showShareToast('Could not update share URL.', true, 2800)
     }
   }
 

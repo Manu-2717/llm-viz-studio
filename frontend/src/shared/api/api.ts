@@ -341,6 +341,11 @@ export function triggerDownload(content: Blob | string, filename: string): void 
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
+/** Sanitize a model identifier for safe use in exported filenames. */
+export function sanitizeExportFilename(modelId: string): string {
+  return modelId.replace(/[/:\s]+/g, '_')
+}
+
 /**
  * Advanced export with 4 export modes:
  * - preset1 (Overview)
@@ -356,7 +361,7 @@ export async function downloadArchitectureDiagram(
   scale = 2
 ): Promise<void> {
   const svg = await generateDiagramSvg(modelId, mode, workspaceState)
-  const safeName = modelId.replace('/', '_')
+  const safeName = sanitizeExportFilename(modelId)
   const filename = `${safeName}-${mode}.${format}`
 
   if (format === 'svg') {

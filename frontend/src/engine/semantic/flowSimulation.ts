@@ -101,7 +101,7 @@ type RawFlowStage = Omit<FlowStage, 'animationKind'>
 
 export interface FlowTimelineOptions {
   prompt: string
-  preset: DetailPreset
+  preset?: DetailPreset
   selectedLayer: number
   selectedVisionLayer: number
   imagePreset?: ImagePreset
@@ -1798,6 +1798,7 @@ export function buildFlowTimeline(
   layout: DiagramLayout | null | undefined,
   options: FlowTimelineOptions
 ): FlowStage[] {
+  const preset = options.preset ?? 2
   const prompt = resolveEffectivePrompt(options.prompt)
   const tokens = tokenizePrompt(prompt, spec)
   const L = Math.max(0, Math.min(Math.max(0, spec.num_layers - 1), options.selectedLayer || 0))
@@ -2021,7 +2022,7 @@ export function buildFlowTimeline(
   }
 
   return allStages
-    .filter(stage => stage.minPreset <= options.preset)
+    .filter(stage => stage.minPreset <= preset)
     .map(stage => ({
       ...stage,
       animationKind: resolveAnimationKind(stage),
