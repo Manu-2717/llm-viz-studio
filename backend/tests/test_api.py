@@ -1,6 +1,8 @@
 import json
 import pathlib
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from app import main
@@ -68,3 +70,66 @@ def test_graph_download_under_limit_ok(monkeypatch):
     monkeypatch.setattr(main, "_graph_cached", lambda m, rep_layer=None: g)
     r = client.get("/api/v1/models/graph/download", params={"model": "org/test", "format": "svg"})
     assert r.status_code == 200 and "<svg" in r.text
+
+def test_rate_limit_returns_429_and_cleans_stale_clients(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(main, "monotonic", lambda: now[0])
+    monkeypatch.setattr(main, "RATE_LIMIT", 2)
+    monkeypatch.setattr(main, "_rate", {})
+    monkeypatch.setattr(main, "_rate_lock", threading.Lock())
+    monkeypatch.setattr(main, "_rate_last_cleanup", 0.0)
+
+    assert client.get("/api/v1/health").status_code == 200
+    assert client.get("/api/v1/health").status_code == 200
+    limited = client.get("/api/v1/health")
+    assert limited.status_code == 429
+    assert limited.headers["x-content-type-options"] == "nosniff"
+
+    main._check_rate("stale-client")
+    now[0] = 30.0
+    main._check_rate("recent-client")
+    now[0] = 61.0
+    main._check_rate("new-client")
+
+    assert "stale-client" not in main._rate
+    assert "recent-client" in main._rate
+
+def test_rate_limit_evicts_oldest_client_at_capacity(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(main, "monotonic", lambda: now[0])
+    monkeypatch.setattr(main, "_MAX_RATE_CLIENTS", 2)
+    monkeypatch.setattr(main, "_rate", {})
+    monkeypatch.setattr(main, "_rate_lock", threading.Lock())
+    monkeypatch.setattr(main, "_rate_last_cleanup", 0.0)
+
+    main._check_rate("first-client")
+    now[0] = 1.0
+    main._check_rate("second-client")
+    now[0] = 2.0
+    main._check_rate("third-client")
+
+    assert len(main._rate) == 2
+    assert "first-client" not in main._rate
+    assert "second-client" in main._rate
+    assert "third-client" in main._rate
+
+def test_rate_limit_is_atomic_under_concurrent_requests(monkeypatch):
+    monkeypatch.setattr(main, "RATE_LIMIT", 8)
+    monkeypatch.setattr(main, "_rate", {})
+    monkeypatch.setattr(main, "_rate_lock", threading.Lock())
+    barrier = threading.Barrier(32)
+
+    def check_rate():
+        barrier.wait(timeout=5)
+        try:
+            main._check_rate("same-client")
+        except main.HTTPException as error:
+            assert error.status_code == 429
+            return False
+        return True
+
+    with ThreadPoolExecutor(max_workers=32) as executor:
+        results = list(executor.map(lambda _: check_rate(), range(32)))
+
+    assert sum(results) == 8
+    assert len(main._rate["same-client"]) == 8

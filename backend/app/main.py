@@ -5,6 +5,8 @@ import os
 import re
 import threading
 import time
+from collections import deque
+from time import monotonic
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -21,7 +23,12 @@ _cache_lock = threading.Lock()
 _locks: dict[str, threading.Lock] = {}
 TTL = float(os.getenv("CACHE_TTL", "3600"))
 MAX_SVG = 20_000_000
-_rate: dict[str, list[float]] = {}
+_RATE_WINDOW_SECONDS = 60.0
+_RATE_CLEANUP_INTERVAL_SECONDS = 60.0
+_MAX_RATE_CLIENTS = 10_000
+_rate: dict[str, deque[float]] = {}
+_rate_lock = threading.Lock()
+_rate_last_cleanup = monotonic()
 RATE_LIMIT = int(os.getenv("RATE_LIMIT_PER_MIN", "120"))
 
 def _lock_for(key: str) -> threading.Lock:
@@ -29,12 +36,39 @@ def _lock_for(key: str) -> threading.Lock:
         return _locks.setdefault(key, threading.Lock())
 
 def _check_rate(ip: str):
-    now = time.time()
-    hits = [t for t in _rate.get(ip, []) if now - t < 60]
-    if len(hits) >= RATE_LIMIT:
-        raise HTTPException(429, "Too many requests, please retry shortly.")
-    hits.append(now)
-    _rate[ip] = hits
+    global _rate_last_cleanup
+    with _rate_lock:
+        now = monotonic()
+        if now - _rate_last_cleanup >= _RATE_CLEANUP_INTERVAL_SECONDS:
+            expired = [
+                client for client, hits in _rate.items()
+                if not hits or now - hits[-1] >= _RATE_WINDOW_SECONDS
+            ]
+            for client in expired:
+                del _rate[client]
+            _rate_last_cleanup = now
+
+        hits = _rate.get(ip)
+        if hits is not None:
+            while hits and now - hits[0] >= _RATE_WINDOW_SECONDS:
+                hits.popleft()
+            if not hits:
+                del _rate[ip]
+                hits = None
+
+        if hits is None:
+            if len(_rate) >= _MAX_RATE_CLIENTS:
+                oldest = min(
+                    _rate,
+                    key=lambda client: _rate[client][-1] if _rate[client] else float("-inf"),
+                )
+                del _rate[oldest]
+            hits = deque()
+            _rate[ip] = hits
+
+        if len(hits) >= RATE_LIMIT:
+            raise HTTPException(429, "Too many requests, please retry shortly.")
+        hits.append(now)
 
 def sanitize_svg(svg: str) -> str:
     svg = re.sub(r"<script.*?</script>", "", svg, flags=re.DOTALL | re.IGNORECASE)
@@ -128,8 +162,14 @@ app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=Fals
 @app.middleware("http")
 async def security_and_rate(request: Request, call_next):
     if request.url.path.startswith("/api/"):
-        _check_rate(request.client.host if request.client else "unknown")
-    resp = await call_next(request)
+        try:
+            _check_rate(request.client.host if request.client else "unknown")
+        except HTTPException as exc:
+            resp = JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+        else:
+            resp = await call_next(request)
+    else:
+        resp = await call_next(request)
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["X-Frame-Options"] = "SAMEORIGIN"
     resp.headers["Referrer-Policy"] = "no-referrer"

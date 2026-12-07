@@ -40,6 +40,8 @@ Optional local FastAPI backend (parity engine and SVG/graph API):
 ./start.sh
 ```
 
+The API rate limit is stored in memory per worker process, so multiple workers each enforce the configured limit independently.
+
 ## Production Build
 
 ```bash
