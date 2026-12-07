@@ -35,6 +35,12 @@ def wait_for_server(url: str, timeout_s: float = 20.0) -> None:
     raise RuntimeError(f"Preview server did not become ready at {url}")
 
 
+def diagram_node_ids(page) -> list[str]:
+    return page.locator("[data-node-id][role='button']").evaluate_all(
+        "(nodes) => nodes.map(node => node.getAttribute('data-node-id'))"
+    )
+
+
 @contextmanager
 def preview_server(port: int = 4179):
     base_url = os.getenv("E2E_BASE_URL")
@@ -171,6 +177,106 @@ def main() -> int:
             page.locator(".btn-compare").click()
             page.locator(".compare-modal").wait_for(state="visible", timeout=5000)
             page.keyboard.press("Escape")
+
+            # 4. VLM stage filtering, layer selectors, canvas switching, and preset updates
+            page.goto(
+                f"{base_url}?model=Qwen/Qwen2.5-VL-7B-Instruct&view=2d&preset=3",
+                wait_until="domcontentloaded",
+            )
+            stage_filter = page.get_by_role("group", name="VLM Stage Filter")
+            stage_filter.wait_for(timeout=10000)
+            all_node_ids = diagram_node_ids(page)
+            assert (
+                "vision_layer_0_attention" in all_node_ids
+                and "vision_projector" in all_node_ids
+                and "layer_0_attention" in all_node_ids
+                and "embed_tokens" in all_node_ids
+                and "vision_layer_0_qkv_fused" in all_node_ids
+                and "proj_fc1" in all_node_ids
+                and "layer_0_q_proj" in all_node_ids
+            ), f"Unexpected initial VLM components: {all_node_ids}"
+
+            for stage_name in ("Vision", "Projector", "Text"):
+                stage_filter.get_by_role("button", name=stage_name, exact=True).click()
+                page.wait_for_function(
+                    """previous => {
+                      const current = Array.from(document.querySelectorAll("[data-node-id][role='button']"))
+                        .map(node => node.getAttribute("data-node-id")).sort()
+                      return current.length > 0 && JSON.stringify(current) !== JSON.stringify(previous)
+                    }""",
+                    arg=sorted(all_node_ids),
+                    timeout=10000,
+                )
+                stage_node_ids = diagram_node_ids(page)
+                assert stage_node_ids, f"{stage_name} stage rendered no components"
+                assert set(stage_node_ids) != set(all_node_ids), (
+                    f"{stage_name} stage did not filter components: {stage_node_ids}"
+                )
+                if stage_name == "Vision":
+                    assert "vision_layer_0_qkv_fused" in stage_node_ids
+                    assert (
+                        "proj_fc1" not in stage_node_ids
+                        and "layer_0_q_proj" not in stage_node_ids
+                    ), f"Unexpected non-vision nodes in stage: {stage_node_ids}"
+                elif stage_name == "Projector":
+                    assert "proj_fc1" in stage_node_ids
+                    assert (
+                        "vision_layer_0_qkv_fused" not in stage_node_ids
+                        and "layer_0_q_proj" not in stage_node_ids
+                    ), f"Unexpected non-projector nodes in stage: {stage_node_ids}"
+                else:
+                    assert "layer_0_q_proj" in stage_node_ids and "embed_tokens" in stage_node_ids
+                    assert (
+                        "vision_layer_0_qkv_fused" not in stage_node_ids and "proj_fc1" not in stage_node_ids
+                    ), f"Unexpected non-text nodes in stage: {stage_node_ids}"
+
+            stage_filter.get_by_role("button", name="All", exact=True).click()
+            page.wait_for_function(
+                """expected => {
+                  const current = Array.from(document.querySelectorAll("[data-node-id][role='button']"))
+                    .map(node => node.getAttribute("data-node-id")).sort()
+                  return JSON.stringify(current) === JSON.stringify(expected)
+                }""",
+                arg=sorted(all_node_ids),
+                timeout=10000,
+            )
+            assert set(diagram_node_ids(page)) == set(all_node_ids)
+            page.get_by_label("Vision Layer:").select_option("1")
+            page.get_by_label("Text Layer:").select_option("1")
+            assert page.get_by_label("Vision Layer:").input_value() == "1"
+            assert page.get_by_label("Text Layer:").input_value() == "1"
+
+            view_switch = page.get_by_role("group", name="Diagram view")
+            view_switch.get_by_role("button", name="3D", exact=True).click()
+            canvas_region = page.get_by_role("region", name="3D architecture canvas")
+            canvas_region.locator("canvas").wait_for(state="visible", timeout=10000)
+            detail_presets = page.get_by_role("radiogroup", name="Detail Preset")
+            for preset_name in ("1 · Overview", "2 · Modules", "3 · Deep"):
+                preset = detail_presets.get_by_role("radio", name=preset_name, exact=True)
+                preset.click()
+                assert preset.get_attribute("aria-checked") == "true", f"{preset_name} did not activate"
+                page.wait_for_timeout(450)
+
+            view_switch.get_by_role("button", name="2D", exact=True).click()
+            page.get_by_role("group", name="VLM Stage Filter").wait_for()
+            assert page.locator("[data-node-id][role='button']").count() > 0
+
+            # 5. Search expands a collapsed q_proj ancestor and selects it in the Inspector
+            page.goto(f"{base_url}?model=Qwen/Qwen3-0.6B&view=2d&preset=1", wait_until="domcontentloaded")
+            search = page.get_by_role("textbox", name="Search architecture components")
+            search.wait_for(timeout=10000)
+            page.locator("[data-node-id][role='button']").first.wait_for(timeout=10000)
+            assert page.locator("[data-node-id*='q_proj'][role='button']").count() == 0
+            search.fill("q_proj")
+            results = page.get_by_role("listbox", name="Component search results")
+            results.get_by_role("option").first.click()
+            selected_node = page.locator("[data-node-id][aria-pressed='true']")
+            selected_node.wait_for(state="visible", timeout=5000)
+            selected_id = selected_node.get_attribute("data-node-id") or ""
+            assert "q_proj" in selected_id, f"Search selected the wrong component: {selected_id}"
+            inspector_heading = page.get_by_role("complementary").get_by_role("heading", level=3)
+            inspector_heading.wait_for()
+            assert "Query" in inspector_heading.inner_text(), "Inspector did not select the query projection"
 
             browser.close()
 
