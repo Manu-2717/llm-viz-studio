@@ -237,6 +237,8 @@ export interface ArchSpec {
   rope_theta: number | null
   hybrid_note: string | null
   parallel_block: boolean
+  /** Parallel blocks: 1 shared input norm (Falcon-7B, GPT-J, Phi-2) or 2 norms on the same input (GPT-NeoX, Falcon-40B+). */
+  parallel_norms?: 1 | 2
   tied_embeddings: boolean
   mlp_bias?: boolean
   layer_types?: string[] | null
@@ -1059,6 +1061,8 @@ function parseTextSpec(
       const local = lt.filter((x: any) => x === 'sliding_attention').length
       const global = lt.filter((x: any) => x === 'full_attention').length
       pattern = `${local} local / ${global} global`
+    } else if (mtLower === 'gemma2') {
+      pattern = '1 local : 1 global'
     } else {
       pattern = 'all layers'
     }
@@ -1152,7 +1156,16 @@ function parseTextSpec(
     'layer_norm_epsilon' in cfg || 'layer_norm_eps' in cfg || String(cfg.norm_type || '').toLowerCase() === 'layernorm'
       ? 'layernorm'
       : 'rmsnorm'
-  const parallelBlock = Boolean(cfg.parallel_attn)
+  // Attention and MLP read the same normalized input and are summed into the stream in one step.
+  // Falcon: parallel_attn. GPT-NeoX / Pythia: use_parallel_residual (default true). GPT-J, CodeGen,
+  // Phi-1/1.5/2 (model_type "phi", not "phi3") and Cohere are parallel by construction.
+  const parallelBlock =
+    Boolean(cfg.parallel_attn) ||
+    (mtLower === 'gpt_neox' && cfg.use_parallel_residual !== false) ||
+    mtLower === 'gptj' ||
+    mtLower === 'codegen' ||
+    mtLower === 'phi' ||
+    mtLower === 'cohere'
   const normMode: ArchSpec['norm_mode'] = parallelBlock
     ? 'parallel'
     : POST_NORM_MODEL_TYPES.has(mtLower)
@@ -1176,7 +1189,10 @@ function parseTextSpec(
       ? Array.from({ length: layers }, (_, i) =>
           (i + 1) % cfg.sliding_window_pattern === 0 ? 'full_attention' : 'sliding_attention'
         )
-      : null
+      : mtLower === 'gemma2' && getVal<number>(cfg, 'sliding_window')
+        ? // HF Gemma2: is_sliding = not (layer_idx % 2) -> even layers local, odd layers global
+          Array.from({ length: layers }, (_, i) => (i % 2 === 0 ? 'sliding_attention' : 'full_attention'))
+        : null
 
   const spec: ArchSpec = {
     name,
@@ -1199,6 +1215,7 @@ function parseTextSpec(
     rope_theta: theta,
     hybrid_note: hybridNote(cfg, layers),
     parallel_block: parallelBlock,
+    parallel_norms: parallelBlock ? (mtLower === 'gpt_neox' || Boolean(cfg.new_decoder_architecture) ? 2 : 1) : undefined,
     tied_embeddings: tiedEmbeddings,
     mlp_bias: mlpBias,
     layer_types: layerTypes,

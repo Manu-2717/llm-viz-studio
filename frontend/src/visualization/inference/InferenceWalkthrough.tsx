@@ -12,9 +12,9 @@ import {
   type ImagePreset,
 } from '../../engine/semantic/flowSimulation'
 import { fmtNum, fmtParams } from '../../shared/model-metadata/types'
-import { PauseIcon, PlayIcon, ResetIcon, StepBackIcon, StepForwardIcon } from '../../shared/ui/Icons'
-import { narrateStage } from '../diagram/scene3dNarration'
-import TensorVolume from './TensorVolume'
+import { CloseIcon, PauseIcon, PlayIcon, ResetIcon, StepBackIcon, StepForwardIcon } from '../../shared/ui/Icons'
+import { narrateStage, type StageNarration } from '../diagram/scene3dNarration'
+import TourStepVisual from './TourStepVisual'
 import './inference.css'
 
 const Scene3DCanvas = lazy(() => import('../diagram/Scene3DCanvas'))
@@ -43,285 +43,219 @@ interface TourChapter {
 const SPEEDS = [0.5, 1, 2] as const
 
 /* ------------------------------------------------------------------------------------------------
- * 3D walkthrough
+ * Shared chapter navigation (same backbone for both views)
  * ---------------------------------------------------------------------------------------------- */
 
-function Tour3D({
-  spec,
-  layout,
-  timeline,
-  chapters,
-  index,
-  playing,
-  speed,
-  focusTick,
-  selectedLayer,
-  selectedVisionLayer,
-  prompt,
-  imagePreset,
-  onSelect,
-}: {
-  spec: ArchSpec
-  layout: DiagramLayout
-  timeline: FlowStage[]
-  chapters: TourChapter[]
-  index: number
-  playing: boolean
-  speed: number
-  focusTick: number
-  selectedLayer: number
-  selectedVisionLayer: number
-  prompt: string
-  imagePreset: ImagePreset
-  onSelect: (index: number) => void
-}) {
-  const tokens = useMemo(() => (spec.modality === 'vision' ? [] : tokenizeEffectivePrompt(prompt, spec)), [spec, prompt])
-  const grid = useMemo(() => (spec.vision ? buildVisionPatches(spec, imagePreset) : null), [spec, imagePreset])
+function ChapterNav({ chapters, index, onSelect }: { chapters: TourChapter[]; index: number; onSelect: (i: number) => void }) {
   const activeRef = useRef<HTMLButtonElement | null>(null)
   useEffect(() => {
     const el = activeRef.current
     if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
   }, [index])
   return (
-    <div className="tour3d">
-      <nav className="tour3d-chapters" aria-label="Forward pass steps">
-        {chapters.map(ch => (
-          <div key={`${ch.title}-${ch.items[0]?.index}`} className="tour3d-chapter">
-            <div className="tour3d-chapter-title">{ch.title}</div>
-            {ch.items.map(item => (
-              <button
-                type="button"
-                key={item.index}
-                ref={item.index === index ? activeRef : undefined}
-                aria-current={item.index === index ? 'step' : undefined}
-                className={item.index < index ? 'is-done' : undefined}
-                onClick={() => onSelect(item.index)}
-              >
-                <span>{item.index + 1}</span>
-                <div>
-                  <strong>{item.headline}</strong>
-                  <small>{item.stage.title}</small>
-                </div>
-              </button>
-            ))}
+    <nav className="tour3d-chapters" aria-label="Forward pass steps">
+      {chapters.map(ch => (
+        <div key={`${ch.title}-${ch.items[0]?.index}`} className="tour3d-chapter">
+          <div className="tour3d-chapter-title">{ch.title}</div>
+          {ch.items.map(item => (
+            <button
+              type="button"
+              key={item.index}
+              ref={item.index === index ? activeRef : undefined}
+              aria-current={item.index === index ? 'step' : undefined}
+              className={item.index < index ? 'is-done' : undefined}
+              onClick={() => onSelect(item.index)}
+            >
+              <span>{item.index + 1}</span>
+              <div>
+                <strong>{item.headline}</strong>
+                <small>{item.stage.title}</small>
+              </div>
+            </button>
+          ))}
+        </div>
+      ))}
+    </nav>
+  )
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * 3D view
+ * ---------------------------------------------------------------------------------------------- */
+
+function Stage3D({
+  spec,
+  layout,
+  timeline,
+  tokens,
+  grid,
+  index,
+  playing,
+  speed,
+  focusTick,
+  selectedLayer,
+  selectedVisionLayer,
+  onSelect,
+}: {
+  spec: ArchSpec
+  layout: DiagramLayout
+  timeline: FlowStage[]
+  tokens: ReturnType<typeof tokenizeEffectivePrompt>
+  grid: ReturnType<typeof buildVisionPatches> | null
+  index: number
+  playing: boolean
+  speed: number
+  focusTick: number
+  selectedLayer: number
+  selectedVisionLayer: number
+  onSelect: (index: number) => void
+}) {
+  return (
+    <div className="tour3d-stage">
+      <Suspense
+        fallback={
+          <div className="loading" role="status">
+            <div className="spinner" />
+            <p>Loading 3D tensor scene...</p>
           </div>
-        ))}
-      </nav>
-      <div className="tour3d-stage">
-        <Suspense
-          fallback={
-            <div className="loading" role="status">
-              <div className="spinner" />
-              <p>Loading 3D tensor scene...</p>
-            </div>
-          }
-        >
-          <Scene3DCanvas
-            layout={layout}
-            spec={spec}
-            preset={3}
-            selectedLayer={selectedLayer}
-            selectedVisionLayer={selectedVisionLayer}
-            selectedNodeId={null}
-            onSelectNode={id => {
-              const i = findFlowStageIndexForNode(timeline, id)
-              if (i >= 0) onSelect(i)
-            }}
-            flowTimeline={timeline}
-            flowTokens={tokens}
-            visionGrid={grid}
-            activeStageIndex={index}
-            isPlaying={playing}
-            followCamera
-            playbackSpeed={speed}
-            focusTrigger={focusTick}
-            mode="tour"
-          />
-        </Suspense>
-      </div>
+        }
+      >
+        <Scene3DCanvas
+          layout={layout}
+          spec={spec}
+          preset={3}
+          selectedLayer={selectedLayer}
+          selectedVisionLayer={selectedVisionLayer}
+          selectedNodeId={null}
+          onSelectNode={id => {
+            const i = findFlowStageIndexForNode(timeline, id)
+            if (i >= 0) onSelect(i)
+          }}
+          flowTimeline={timeline}
+          flowTokens={tokens}
+          visionGrid={grid}
+          activeStageIndex={index}
+          isPlaying={playing}
+          followCamera
+          playbackSpeed={speed}
+          focusTrigger={focusTick}
+          mode="tour"
+        />
+      </Suspense>
     </div>
   )
 }
 
 /* ------------------------------------------------------------------------------------------------
- * Summary cards
+ * Step cards view: the same steps, explained as an animated 2D diagram + text
  * ---------------------------------------------------------------------------------------------- */
 
-function ShapeFlow({ from, to }: { from: string; to: string }) {
-  return (
-    <div className="tour-shapeflow" aria-label={`Input ${from} becomes output ${to}`}>
-      <div className="tour-shapebox is-in">
-        <small>Input</small>
-        <code>{from}</code>
-      </div>
-      <div className="tour-shapearrow" aria-hidden="true">
-        <i />
-        <i />
-        <i />
-      </div>
-      <div className="tour-shapebox is-out">
-        <small>Output</small>
-        <code>{to}</code>
-      </div>
-    </div>
-  )
-}
-
-function SummaryCards({
+function StepCard({
   spec,
-  steps,
+  stage,
+  narration,
+  evidence,
+  tokens,
   index,
-  onSelectStep,
-  animateSlice,
-  onToggleAnimateSlice,
-  onWatch3d,
+  total,
+  playing,
+  speed,
 }: {
-  spec: ArchSpec | null | undefined
-  steps: WalkthroughStep[]
+  spec: ArchSpec
+  stage: FlowStage
+  narration: StageNarration
+  evidence: WalkthroughStep | null
+  tokens: Array<{ text: string; tokenId: number }>
   index: number
-  onSelectStep: (index: number) => void
-  animateSlice: boolean
-  onToggleAnimateSlice: (next: boolean) => void
-  onWatch3d: ((step: WalkthroughStep) => void) | null
+  total: number
+  playing: boolean
+  speed: number
 }) {
-  if (!spec || steps.length === 0) {
-    return (
-      <div className="tour-empty-state">
-        <h3>No Hugging Face model loaded</h3>
-        <p>
-          Open any LLM, Vision encoder, or VLM in the main Diagram Workspace to walk through its exact layer-by-layer
-          tensor shapes, formulas, attention masks, and verified SafeTensors weights.
-        </p>
-      </div>
-    )
+  const attn = spec.attention ?? null
+  const dims = {
+    H: stage.id.startsWith('vision') || stage.id === 'patch_embed' ? (spec.vision?.hidden_size ?? spec.hidden_size) : spec.hidden_size,
+    I: stage.id.startsWith('vision') ? (spec.vision?.intermediate_size ?? spec.intermediate_size) : spec.intermediate_size,
+    V: spec.vocab_size,
+    dh: stage.id.startsWith('vision') ? (spec.vision?.attention?.head_dim ?? 64) : (attn?.head_dim ?? 64),
+    heads: stage.id.startsWith('vision') ? (spec.vision?.attention?.num_heads ?? 0) : (attn?.num_heads ?? 0),
+    kvHeads: stage.id.startsWith('vision') ? (spec.vision?.attention?.num_kv_heads ?? 0) : (attn?.num_kv_heads ?? 0),
   }
-  const safeIndex = Math.min(index, steps.length - 1)
-  const step = steps[safeIndex]
-
   return (
-    <div className="inference-workbench tour-cards">
-      <nav aria-label="Architecture tour steps" className="inference-steps tour-card-steps">
-        {steps.map((item, i) => (
-          <button
-            type="button"
-            key={item.id}
-            aria-current={i === safeIndex ? 'step' : undefined}
-            className={i < safeIndex ? 'is-done' : undefined}
-            onClick={() => onSelectStep(i)}
-          >
-            <span>{i + 1}</span>
-            <div>
-              <strong>{item.title}</strong>
-              <small className="tour-step-phase">{item.phase}</small>
-            </div>
-          </button>
-        ))}
-      </nav>
-
-      <section key={step.id} className="inference-stage tour-card" aria-labelledby="tour-step-title">
-        <div className="tour-card-head">
-          <div>
-            <span className="tour-phase-eyebrow">
-              {step.phase} · card {safeIndex + 1} of {steps.length}
-            </span>
-            <h3 id="tour-step-title">{step.title}</h3>
-            <p>{step.summary}</p>
-          </div>
-          {onWatch3d && (
-            <button type="button" className="tour-watch-btn" onClick={() => onWatch3d(step)}>
-              <PlayIcon size={11} /> Watch in 3D
-            </button>
-          )}
+    <section key={`${stage.id}-${index}`} className="sc-card" aria-labelledby="tour-step-title">
+      <div className="sc-hero">
+        <div className="sc-visual">
+          <TourStepVisual stage={stage} tokens={tokens} dims={dims} playing={playing} speed={speed} />
         </div>
-
-        <div className="tour-pill-row" aria-label="Tensor and dimension tokens">
-          {step.pills.map((pill, idx) => (
-            <span key={`${pill.label}-${idx}`} className={`tour-pill role-${pill.role}`} style={{ animationDelay: `${idx * 60}ms` }}>
-              {pill.label}
-            </span>
+        <div className="sc-text">
+          <span className="sc-eyebrow">
+            {narration.chapter} · step {index + 1} of {total}
+          </span>
+          <h3 id="tour-step-title">{narration.headline}</h3>
+          <div className="sc-kicker">{stage.title}</div>
+          {narration.body.map((para, i) => (
+            <p key={i}>{para}</p>
           ))}
+          {narration.analogy && <div className="sc-analogy">{narration.analogy}</div>}
         </div>
-
-        <ShapeFlow from={step.inputShape} to={step.outputShape} />
-
-        <div className="tour-formula-card">
-          <div className="tour-formula-line">
-            <strong>Exact equation:</strong> <code>{step.formula}</code>
-          </div>
+      </div>
+      <div className="sc-facts">
+        <div className="sc-fact sc-fact-wide">
+          <small>Exact equation:</small>
+          <code>{stage.formula}</code>
         </div>
-
-        <div className="tour-metrics-grid">
-          <div className="tour-metric-chip">
+        <div className="sc-fact">
+          <small>Output shape</small>
+          <code>{stage.tensorShape}</code>
+        </div>
+        {evidence?.flopsPerToken != null && (
+          <div className="sc-fact">
             <small>Compute / token</small>
-            <strong>{step.flopsPerToken != null ? `${fmtParams(step.flopsPerToken)} FLOPs` : '-'}</strong>
+            <strong>{fmtParams(evidence.flopsPerToken)} FLOPs</strong>
           </div>
-          <div className="tour-metric-chip">
+        )}
+        {evidence?.kvCacheBytesPerToken != null && evidence.kvCacheBytesPerToken > 0 && (
+          <div className="sc-fact">
             <small>KV cache / token</small>
-            <strong>
-              {step.kvCacheBytesPerToken != null && step.kvCacheBytesPerToken > 0 ? `${fmtNum(step.kvCacheBytesPerToken)} B` : '0 B'}
-            </strong>
+            <strong>{fmtNum(evidence.kvCacheBytesPerToken)} B</strong>
           </div>
-          <div className="tour-metric-chip">
-            <small>Metadata provenance</small>
-            <strong>
-              {spec.param_source === 'safetensors' ? 'SafeTensors Verified' : spec.param_source === 'partial' ? 'Partial Shards' : 'Config Derived'}
-            </strong>
+        )}
+      </div>
+      {evidence && evidence.tensors.length > 0 && (
+        <div className="tour-evidence-block">
+          <h4>Checkpoint tensors used here</h4>
+          <div className="tour-evidence-table-wrap">
+            <table className="tour-evidence-table">
+              <thead>
+                <tr>
+                  <th scope="col">Tensor Key</th>
+                  <th scope="col">Stored Shape</th>
+                  <th scope="col">Dtype</th>
+                  <th scope="col">Params</th>
+                  <th scope="col">Source</th>
+                </tr>
+              </thead>
+              <tbody>
+                {evidence.tensors.map(tn => (
+                  <tr key={tn.name}>
+                    <td>
+                      <code>{tn.name}</code>
+                    </td>
+                    <td>
+                      <code>{tn.shape ? `[${tn.shape.join(', ')}]` : '-'}</code>
+                    </td>
+                    <td>{tn.dtype ?? '-'}</td>
+                    <td>{tn.numel != null ? fmtParams(tn.numel) : '-'}</td>
+                    <td>
+                      <span className={`tour-source-badge ${tn.verified ? 'is-verified' : 'is-derived'}`}>{tn.verified ? 'Verified' : 'Derived'}</span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </div>
-
-        {step.previewMatrix && (
-          <div className="tour-preview-wrap">
-            <div className="tour-preview-caption">
-              <strong>Animated tensor slice · {step.previewMatrix.name}</strong>
-              <span>Illustrative values shaped with {spec.name.split('/').pop()}'s exact mask and dims</span>
-            </div>
-            <TensorVolume
-              tensor={step.previewMatrix}
-              position={0}
-              formula={step.previewMatrix.formula}
-              animated={animateSlice}
-              onToggleAnimated={onToggleAnimateSlice}
-            />
-          </div>
-        )}
-
-        {step.tensors.length > 0 && (
-          <div className="tour-evidence-block">
-            <h4>Checkpoint tensor shapes [out, in]</h4>
-            <div className="tour-evidence-table-wrap">
-              <table className="tour-evidence-table">
-                <thead>
-                  <tr>
-                    <th scope="col">Tensor Key</th>
-                    <th scope="col">Stored Shape</th>
-                    <th scope="col">Dtype</th>
-                    <th scope="col">Params</th>
-                    <th scope="col">Source</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {step.tensors.map(t => (
-                    <tr key={t.name}>
-                      <td>
-                        <code>{t.name}</code>
-                      </td>
-                      <td>
-                        <code>{t.shape ? `[${t.shape.join(', ')}]` : '-'}</code>
-                      </td>
-                      <td>{t.dtype ?? '-'}</td>
-                      <td>{t.numel != null ? fmtParams(t.numel) : '-'}</td>
-                      <td>
-                        <span className={`tour-source-badge ${t.verified ? 'is-verified' : 'is-derived'}`}>{t.verified ? 'Verified' : 'Derived'}</span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-      </section>
-    </div>
+      )}
+    </section>
   )
 }
 
@@ -343,10 +277,8 @@ export default function InferenceWalkthrough({
   onImagePresetChange,
 }: InferenceWalkthroughProps) {
   const dialog = useRef<HTMLDialogElement>(null)
-  const [tourView, setTourView] = useState<'3d' | 'cards'>('3d')
-  const [cardIndex, setCardIndex] = useState(0)
-  const [animateSlice, setAnimateSlice] = useState(true)
-  const [flowIdx, setFlowIdx] = useState(0)
+  const [view, setView] = useState<'3d' | 'cards'>('3d')
+  const [idx, setIdx] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [speed, setSpeed] = useState<number>(1)
   const [focusTick, setFocusTick] = useState(0)
@@ -357,13 +289,11 @@ export default function InferenceWalkthrough({
     if (prompt != null) setLocalPrompt(prompt)
   }, [prompt])
 
-  const tourSteps = useMemo(() => {
-    if (!spec) return []
-    return getWalkthroughSteps(spec, tree, layout, preset, selectedLayer, selectedVisionLayer)
-  }, [spec, tree, layout, preset, selectedLayer, selectedVisionLayer])
+  const tokens = useMemo(() => (spec && spec.modality !== 'vision' ? tokenizeEffectivePrompt(localPrompt, spec) : []), [spec, localPrompt])
+  const grid = useMemo(() => (spec?.vision ? buildVisionPatches(spec, localImage) : null), [spec, localImage])
 
-  const flowTimeline = useMemo(() => {
-    if (!spec || !layout) return []
+  const timeline = useMemo(() => {
+    if (!spec) return []
     try {
       return buildFlowTimeline(spec, tree, layout, {
         prompt: localPrompt,
@@ -377,35 +307,48 @@ export default function InferenceWalkthrough({
     }
   }, [spec, tree, layout, localPrompt, selectedLayer, selectedVisionLayer, localImage])
 
-  const chapters = useMemo<TourChapter[]>(() => {
+  const narrations = useMemo(() => {
     if (!spec) return []
-    const tokens = spec.modality === 'vision' ? [] : tokenizeEffectivePrompt(localPrompt, spec).map(tk => tk.text)
+    const texts = tokens.map(tk => tk.text)
+    return timeline.map(stage => narrateStage(stage, { spec, tokens: texts, grid, layer: selectedLayer, visionLayer: selectedVisionLayer }))
+  }, [timeline, spec, tokens, grid, selectedLayer, selectedVisionLayer])
+
+  const chapters = useMemo<TourChapter[]>(() => {
     const out: TourChapter[] = []
-    flowTimeline.forEach((stage, index) => {
-      const n = narrateStage(stage, { spec, tokens, grid: null, layer: selectedLayer, visionLayer: selectedVisionLayer })
+    timeline.forEach((stage, index) => {
+      const n = narrations[index]
+      if (!n) return
       const last = out[out.length - 1]
       if (last && last.title === n.chapter) last.items.push({ index, stage, headline: n.headline })
       else out.push({ title: n.chapter, items: [{ index, stage, headline: n.headline }] })
     })
     return out
-  }, [flowTimeline, spec, localPrompt, selectedLayer, selectedVisionLayer])
+  }, [timeline, narrations])
 
-  const has3d = Boolean(spec && layout && flowTimeline.length > 0)
-  const show3d = has3d && tourView === '3d'
-  const total = show3d ? flowTimeline.length : tourSteps.length
-  const current = show3d ? Math.min(flowIdx, Math.max(0, total - 1)) : Math.min(cardIndex, Math.max(0, total - 1))
-  const currentTitle = show3d ? flowTimeline[current]?.title : tourSteps[current]?.title
+  // Checkpoint evidence (tensor shapes, FLOPs, KV) attached to the timeline step it belongs to.
+  const evidence = useMemo(() => {
+    const map = new Map<number, WalkthroughStep>()
+    if (!spec) return map
+    const steps = getWalkthroughSteps(spec, tree, layout, preset, selectedLayer, selectedVisionLayer)
+    for (const st of steps) {
+      const i = st.nodeId ? findFlowStageIndexForNode(timeline, st.nodeId) : -1
+      if (i >= 0 && !map.has(i)) map.set(i, st)
+    }
+    return map
+  }, [spec, tree, layout, preset, selectedLayer, selectedVisionLayer, timeline])
+
+  const has3d = Boolean(spec && layout && timeline.length > 0)
+  const show3d = has3d && view === '3d'
+  const total = timeline.length
+  const current = Math.min(idx, Math.max(0, total - 1))
+  const stage = timeline[current]
 
   useEffect(() => {
-    setCardIndex(0)
-  }, [spec?.name, tourSteps.length])
+    setIdx(i => Math.min(i, Math.max(0, total - 1)))
+  }, [total])
 
   useEffect(() => {
-    setFlowIdx(i => Math.min(i, Math.max(0, flowTimeline.length - 1)))
-  }, [flowTimeline.length])
-
-  useEffect(() => {
-    setFlowIdx(0)
+    setIdx(0)
     setPlaying(false)
   }, [spec?.name])
 
@@ -416,40 +359,37 @@ export default function InferenceWalkthrough({
 
   const goTo = useCallback(
     (i: number) => {
-      const clamped = Math.max(0, Math.min(total - 1, i))
-      if (show3d) {
-        setFlowIdx(clamped)
-        setFocusTick(n => n + 1)
-      } else {
-        setCardIndex(clamped)
-      }
+      setIdx(Math.max(0, Math.min(total - 1, i)))
+      setFocusTick(n => n + 1)
     },
-    [show3d, total],
+    [total],
   )
 
-  // Auto-advance while playing (3D steps wait for their compute sweep; cards get time to read).
+  // Auto-advance while playing. One timer per step (restarted on every jump), so a manual jump
+  // never gets cut short and each 3D sweep (2.0 s x dwell / speed) finishes before the next step.
+  const dwell = Math.max(0.5, stage?.dwell ?? 1)
   useEffect(() => {
     if (!playing || total <= 1) return
-    const ms = show3d ? Math.max(700, Math.round(2600 / speed)) : Math.max(1500, Math.round(5200 / speed))
-    const id = window.setInterval(() => {
-      const setter = show3d ? setFlowIdx : setCardIndex
-      setter(prev => {
-        if (prev >= total - 1) {
-          setPlaying(false)
-          return prev
-        }
-        if (show3d) setFocusTick(n => n + 1)
-        return prev + 1
-      })
+    if (current >= total - 1) {
+      setPlaying(false)
+      return
+    }
+    const ms = show3d ? Math.max(700, Math.round((2600 * dwell) / speed)) : Math.max(1600, Math.round(5600 / speed))
+    const id = window.setTimeout(() => {
+      setIdx(current + 1)
+      setFocusTick(n => n + 1)
     }, ms)
-    return () => window.clearInterval(id)
-  }, [playing, speed, total, show3d])
+    return () => window.clearTimeout(id)
+  }, [playing, speed, total, show3d, current, dwell, focusTick])
 
   const togglePlay = () => {
     if (!playing && current >= total - 1) goTo(0)
     setPlaying(p => !p)
   }
-
+  const step = (delta: number) => {
+    setPlaying(false)
+    goTo(current + delta)
+  }
   const updatePrompt = (value: string) => {
     setLocalPrompt(value)
     onPromptChange?.(value)
@@ -458,22 +398,11 @@ export default function InferenceWalkthrough({
     setLocalImage(value)
     onImagePresetChange?.(value)
   }
-
-  const watchIn3d = has3d
-    ? (step: WalkthroughStep) => {
-        const byNode = step.nodeId ? findFlowStageIndexForNode(flowTimeline, step.nodeId) : -1
-        setPlaying(false)
-        setTourView('3d')
-        setFlowIdx(Math.max(0, byNode))
-        setFocusTick(n => n + 1)
-      }
-    : null
-
   const progressPct = total > 1 ? (current / (total - 1)) * 100 : 100
 
   return (
     <dialog
-      className={`inference-dialog${show3d ? ' is-3d-tour' : ''}`}
+      className="inference-dialog is-tour"
       ref={dialog}
       onClose={onClose}
       onClick={event => {
@@ -482,14 +411,14 @@ export default function InferenceWalkthrough({
       onKeyDown={event => {
         const target = event.target as HTMLElement
         if (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA') return
+        // A focused button already activates on Space; handling it here too would toggle twice.
+        if (event.key === ' ' && (target.tagName === 'BUTTON' || target.getAttribute('role') === 'tab')) return
         if (event.key === 'ArrowRight') {
           event.preventDefault()
-          setPlaying(false)
-          goTo(current + 1)
+          step(1)
         } else if (event.key === 'ArrowLeft') {
           event.preventDefault()
-          setPlaying(false)
-          goTo(current - 1)
+          step(-1)
         } else if (event.key === ' ') {
           event.preventDefault()
           togglePlay()
@@ -499,11 +428,11 @@ export default function InferenceWalkthrough({
     >
       <div className="inference-top-zone">
         <header className="inference-header">
-          <div>
+          <div className="tour-title">
             <h2 id="inference-title">{spec ? `Architecture Tour · ${spec.name}` : 'Architecture Tour'}</h2>
             <p>
               {spec
-                ? `${spec.modality.toUpperCase()} · ${fmtParams(spec.total_params)} params · ${spec.num_layers} layers · H=${spec.hidden_size}`
+                ? `${spec.modality.toUpperCase()} · ${fmtParams(spec.total_params)} params · ${spec.num_layers} layers · H=${spec.hidden_size} · ${total} steps`
                 : 'Load a model to start the tour'}
             </p>
           </div>
@@ -515,10 +444,8 @@ export default function InferenceWalkthrough({
                 aria-selected={show3d}
                 className={show3d ? 'is-active' : ''}
                 disabled={!has3d}
-                onClick={() => {
-                  setPlaying(false)
-                  setTourView('3d')
-                }}
+                title={has3d ? 'Watch every step computed on real-shaped tensors in 3D' : '3D needs a loaded diagram'}
+                onClick={() => setView('3d')}
               >
                 3D walkthrough
               </button>
@@ -527,16 +454,14 @@ export default function InferenceWalkthrough({
                 role="tab"
                 aria-selected={!show3d}
                 className={!show3d ? 'is-active' : ''}
-                onClick={() => {
-                  setPlaying(false)
-                  setTourView('cards')
-                }}
+                title="The same steps as animated diagrams with explanations"
+                onClick={() => setView('cards')}
               >
-                Summary cards
+                Step cards
               </button>
             </div>
-            <button type="button" className="toolbar-btn tour-close" onClick={() => dialog.current?.close()} aria-label="Close tour">
-              Close
+            <button type="button" className="tour-close" onClick={() => dialog.current?.close()} aria-label="Close tour" title="Close (Esc)">
+              <CloseIcon size={14} />
             </button>
           </div>
         </header>
@@ -544,10 +469,10 @@ export default function InferenceWalkthrough({
         {total > 0 && (
           <div className="inference-nav-bar tour-transport" role="region" aria-label="Tour playback">
             <div className="tour-transport-buttons">
-              <button type="button" className="tour-icon-btn" aria-label="Restart tour" onClick={() => { setPlaying(false); goTo(0) }}>
+              <button type="button" className="tour-icon-btn" aria-label="Restart tour" title="Restart" onClick={() => { setPlaying(false); goTo(0) }}>
                 <ResetIcon size={13} />
               </button>
-              <button type="button" className="tour-icon-btn" aria-label="Previous step" disabled={current === 0} onClick={() => { setPlaying(false); goTo(current - 1) }}>
+              <button type="button" className="tour-icon-btn" aria-label="Previous step" title="Previous (Left arrow)" disabled={current === 0} onClick={() => step(-1)}>
                 <StepBackIcon size={13} />
               </button>
               <button
@@ -555,18 +480,13 @@ export default function InferenceWalkthrough({
                 className={`tour-play-btn ${playing ? 'is-playing' : ''}`}
                 aria-pressed={playing}
                 aria-label={playing ? 'Pause tour' : 'Play tour'}
+                title="Play / pause (Space)"
                 onClick={togglePlay}
               >
                 {playing ? <PauseIcon size={14} /> : <PlayIcon size={14} />}
                 <span>{playing ? 'Pause' : current >= total - 1 && total > 1 ? 'Replay' : 'Play'}</span>
               </button>
-              <button
-                type="button"
-                className="tour-icon-btn"
-                aria-label="Next step"
-                disabled={current >= total - 1}
-                onClick={() => { setPlaying(false); goTo(current + 1) }}
-              >
+              <button type="button" className="tour-icon-btn" aria-label="Next step" title="Next (Right arrow)" disabled={current >= total - 1} onClick={() => step(1)}>
                 <StepForwardIcon size={13} />
               </button>
             </div>
@@ -576,7 +496,7 @@ export default function InferenceWalkthrough({
                 <span className="inference-step-counter">
                   Step {current + 1} of {total}
                 </span>
-                {currentTitle && <strong className="inference-nav-title">{currentTitle}</strong>}
+                {stage && <strong className="inference-nav-title">{stage.title}</strong>}
               </div>
               <input
                 type="range"
@@ -594,13 +514,13 @@ export default function InferenceWalkthrough({
             </div>
 
             <div className="tour-transport-right">
-              {show3d && spec && spec.modality !== 'vision' && (
+              {spec && spec.modality !== 'vision' && (
                 <label className="tour-prompt">
                   <span>Prompt</span>
                   <input type="text" aria-label="Tour prompt" value={localPrompt} onChange={e => updatePrompt(e.target.value)} />
                 </label>
               )}
-              {show3d && spec && spec.modality !== 'llm' && (
+              {spec && spec.modality !== 'llm' && (
                 <label className="tour-prompt">
                   <span>Image</span>
                   <select aria-label="Tour image preset" value={localImage} onChange={e => updateImage(e.target.value as ImagePreset)}>
@@ -618,54 +538,61 @@ export default function InferenceWalkthrough({
                   </button>
                 ))}
               </div>
-              {!show3d && (
-                <button
-                  type="button"
-                  className={`toolbar-btn inference-animate-toggle ${animateSlice ? 'is-active' : ''}`}
-                  aria-pressed={animateSlice}
-                  onClick={() => setAnimateSlice(prev => !prev)}
-                >
-                  {animateSlice ? 'Pause Slice' : 'Animate Slice'}
-                </button>
-              )}
             </div>
           </div>
         )}
       </div>
 
       <div className="inference-body">
-        {show3d && spec && layout ? (
-          <Tour3D
-            spec={spec}
-            layout={layout}
-            timeline={flowTimeline}
-            chapters={chapters}
-            index={current}
-            playing={playing}
-            speed={speed}
-            focusTick={focusTick}
-            selectedLayer={selectedLayer}
-            selectedVisionLayer={selectedVisionLayer}
-            prompt={localPrompt}
-            imagePreset={localImage}
-            onSelect={i => {
-              setPlaying(false)
-              goTo(i)
-            }}
-          />
+        {spec && stage && narrations[current] ? (
+          <div className="tour3d">
+            <ChapterNav
+              chapters={chapters}
+              index={current}
+              onSelect={i => {
+                setPlaying(false)
+                goTo(i)
+              }}
+            />
+            {show3d && layout ? (
+              <Stage3D
+                spec={spec}
+                layout={layout}
+                timeline={timeline}
+                tokens={tokens}
+                grid={grid}
+                index={current}
+                playing={playing}
+                speed={speed}
+                focusTick={focusTick}
+                selectedLayer={selectedLayer}
+                selectedVisionLayer={selectedVisionLayer}
+                onSelect={i => {
+                  setPlaying(false)
+                  goTo(i)
+                }}
+              />
+            ) : (
+              <div className="sc-stage">
+                <StepCard
+                  spec={spec}
+                  stage={stage}
+                  narration={narrations[current]}
+                  evidence={evidence.get(current) ?? null}
+                  tokens={tokens.map(tk => ({ text: tk.text, tokenId: tk.tokenId }))}
+                  index={current}
+                  total={total}
+                  playing={playing}
+                  speed={speed}
+                />
+              </div>
+            )}
+          </div>
         ) : (
-          <SummaryCards
-            spec={spec}
-            steps={tourSteps}
-            index={current}
-            onSelectStep={i => {
-              setPlaying(false)
-              setCardIndex(i)
-            }}
-            animateSlice={animateSlice}
-            onToggleAnimateSlice={setAnimateSlice}
-            onWatch3d={watchIn3d}
-          />
+          <div className="tour-empty-state">
+            <h3>No Hugging Face model loaded</h3>
+            <p>Open any LLM, Vision encoder, or VLM in the workspace, then start its tour to walk through every step of the forward pass.</p>
+          </div>
         )}
       </div>
       <footer className="inference-footer">
@@ -675,11 +602,11 @@ export default function InferenceWalkthrough({
               spec.modality === 'vision' ? `Bidirectional (${spec.vision?.attention?.kind ?? 'MHA'})` : (spec.attention?.kind ?? 'mixer'),
               `${spec.norm_type} (${spec.norm_mode})`,
               spec.kv_cache_note,
-              'Arrow keys step, Space plays',
             ]
               .filter(Boolean)
               .join(' · ')
           : 'Open a model from the workspace to take its tour.'}
+        <span className="tour-keys">Left / Right to step · Space to play · Esc to close</span>
       </footer>
     </dialog>
   )

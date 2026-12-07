@@ -313,19 +313,8 @@ describe('unified interactive diagram viewer test', () => {
     })
     expect(Number(scene3d().getAttribute('data-reset-trigger'))).toBeGreaterThan(resetBefore)
 
-    // "Start Full Tour" inside the 3D view opens the tour dialog
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-testid="scene-3d-start-tour"]')!.click()
-    })
-    for (let i = 0; i < 40 && !container.querySelector('dialog.inference-dialog'); i++) {
-      await act(async () => {
-        await new Promise(r => setTimeout(r, 25))
-      })
-    }
-    expect(container.querySelector('dialog.inference-dialog')).not.toBeNull()
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('button[aria-label="Close tour"]')?.click()
-    })
+    // The 3D view has a single tour entry point (the toolbar Full Tour button)
+    expect(container.querySelectorAll('.toolbar-btn-tour').length).toBe(1)
 
     // Switch back to 2D and toggle attention via keyboard Enter
     await act(async () => viewButton('2D').click())

@@ -239,7 +239,7 @@ function buildTextAttentionNode(
         id: `layer_${L}_cross_softmax`,
         kind: 'softmax_bidir_op',
         label: 'Cross-Attention Softmax (Full Vision)',
-        sublabel: 'Full attention over visual tokens [∑=1.0]',
+        sublabel: 'every image token',
         badge: 'SOFTMAX',
         layerIndex: L,
         is_causal: false,
@@ -499,7 +499,7 @@ function buildTextAttentionNode(
         id: `layer_${L}_softmax`,
         kind: 'softmax_op',
         label: 'Causal Mask + Softmax',
-        sublabel: 'Lower-triangular causal mask [∑=1.0]',
+        sublabel: 'causal, rows sum to 1',
         badge: 'SOFTMAX',
         layerIndex: L,
         is_causal: true,
@@ -700,22 +700,31 @@ function buildTextAttentionNode(
       spec.attention?.sliding_window && (!spec.layer_types || layerType === 'sliding_attention')
     )
     const maskLabel = isPrefixBidir
-      ? 'Prefix-Bidirectional (Image) + Causal (Text) + Softmax'
+      ? isSliding
+        ? `Prefix-Bidirectional (Image) + Sliding (W=${spec.attention.sliding_window})`
+        : spec.layer_types
+          ? 'Prefix-Bidirectional (Image) + Full Causal'
+          : 'Prefix-Bidirectional (Image) + Causal (Text) + Softmax'
       : isSliding
         ? `Sliding Window Causal (W=${spec.attention.sliding_window}) + Softmax`
         : 'Causal Mask + Softmax'
     const maskSublabel = isPrefixBidir
-      ? 'Bidirectional within image spans · Causal across text [∑=1.0]'
+      ? isSliding
+        ? `image bidir, text W=${spec.attention.sliding_window} causal`
+        : 'image bidir, text causal'
       : isSliding
-        ? `Banded lower-triangular i - ${spec.attention.sliding_window} < j ≤ i [∑=1.0]`
-        : 'Lower-triangular causal mask [∑=1.0]'
+        ? `window ${spec.attention.sliding_window}, causal`
+        : 'causal, rows sum to 1'
 
     attnChildren.push(
       {
         id: `layer_${L}_attn_scores`,
         kind: 'attn_scores',
         label: 'Scaled Dot-Product (Q · Kᵀ / √d)',
-        sublabel: `Matrix MatMul [${qHeads}, seq, seq]`,
+        sublabel:
+          kvHeads < qHeads
+            ? `÷√${headDim}, K shared ×${Math.round(qHeads / kvHeads)}`
+            : `scaled by 1/√${headDim}`,
         badge: 'MATMUL',
         layerIndex: L,
         component: 'text',
@@ -742,7 +751,7 @@ function buildTextAttentionNode(
         id: `layer_${L}_attn_ctx`,
         kind: 'attn_context',
         label: 'Value Aggregation (Scores · V)',
-        sublabel: `Weighted Context [B, seq, ${qDim}]`,
+        sublabel: `${qHeads} heads × ${headDim} concatenated`,
         badge: 'MATMUL',
         layerIndex: L,
         component: 'text',
@@ -936,7 +945,7 @@ function buildTextFfnNode(
   const fc2Ts = findAny(idx, L, 'fc2', 'text')
 
   const isGated = spec.is_gated_mlp !== false
-  const actLabel = (spec.activation || (isGated ? 'silu' : 'gelu')).toUpperCase()
+  const actLabel = prettyActivation(spec.activation || (isGated ? 'silu' : 'gelu'))
 
   if (!isGated || (fc1Ts.length > 0 && gateTs.length === 0 && fusedGateUpTs.length === 0)) {
     const mlpTs = [...fc1Ts, ...fc2Ts]
@@ -1388,15 +1397,18 @@ function buildTextDecoderNodes(
     const norm1 = buildNormNode({
       id: `layer_${L}_norm1`,
       kind: 'norm_1',
-      label: `Shared ${normLabelBase}`,
-      sublabel: `Parallel Block Normalization [${h}]`,
+      label: spec.parallel_norms === 2 ? `2 x ${normLabelBase} (Attn / FFN)` : `Shared ${normLabelBase}`,
+      sublabel: spec.parallel_norms === 2 ? `Two norms of the same input [${h}]` : `Parallel Block Normalization [${h}]`,
       h,
       normType: spec.norm_type,
       layerIndex: L,
       component: 'text',
       ts: norm1Ts,
       fallbackEvidence: `model.layers.${L}.input_layernorm.weight`,
-      description: 'Shared input normalization feeding both Attention and FFN in parallel.',
+      description:
+        spec.parallel_norms === 2
+          ? 'Two separate norms of the same block input: one feeds Attention, the other feeds the FFN; both run in parallel.'
+          : 'Shared input normalization feeding both Attention and FFN in parallel.',
     })
     blockChildren.push(norm1, attnNode, ffnNode, res2Node)
     blockOrderLabel = 'Norm → (Attention || FFN) → Res'
@@ -1482,7 +1494,7 @@ function buildTextDecoderNodes(
   const lmHeadNode: SemanticNode = {
     id: 'lm_head',
     kind: 'lm_head',
-    label: 'Linear output layer',
+    label: isTied ? 'Linear output layer (tied)' : 'Linear output layer',
     sublabel: isTied
       ? v != null
         ? `Tied to embed_tokens (${h} → ${v.toLocaleString()}, 0 unique params)`
@@ -1817,10 +1829,10 @@ function buildVisionNodes(
 
   const bidirSoftmaxSub =
     vision.attention.attention_mode === 'windowed_plus_full' && !isFullWindowBlock
-      ? `Windowed Bidirectional (${vision.attention.window_size}px) · Full Window`
+      ? `${vision.attention.window_size}px windows, bidir`
       : vision.attention.attention_mode === 'block_diagonal'
-        ? 'Block-Diagonal Bidirectional (per-image)'
-        : 'Full All-to-All Patch Attention [∑=1.0]'
+        ? 'per image, bidirectional'
+        : 'all-to-all patches'
 
   vAttnChildren.push(
     {
@@ -1918,7 +1930,7 @@ function buildVisionNodes(
   const vFc2Ts = findAny(idx, Lv, 'vision_fc2', 'vision')
 
   const isVisSwiglu = vision.mlp_type === 'swiglu' || vGateTs.length > 0
-  const vActLabel = (vision.activation || 'gelu').toUpperCase()
+  const vActLabel = prettyActivation(vision.activation || 'gelu')
   const vFfnChildren: SemanticNode[] = []
   let vFfnTs: TensorInfo[] = []
   let vFfnEst: number | null = null
@@ -2691,6 +2703,20 @@ function buildMmFusionNode(spec: ArchSpec, fusion: FusionSpec, proj: ProjectorSp
 /**
  * Build the complete semantic architecture tree for LLM, Pure Vision, or VLM models.
  */
+
+/** Activation names as papers write them (SiLU, GELU (tanh), QuickGELU, ...) instead of SILU. */
+export function prettyActivation(raw: string): string {
+  const a = raw.toLowerCase()
+  if (a === 'silu' || a === 'swish' || a === 'swiglu') return 'SiLU'
+  if (a === 'gelu_pytorch_tanh' || a === 'gelu_new' || a === 'gelu_fast' || a === 'gelu_tanh' || a === 'geglu') return 'GELU (tanh)'
+  if (a === 'quick_gelu') return 'QuickGELU'
+  if (a.startsWith('gelu')) return 'GELU'
+  if (a === 'relu2' || a === 'squared_relu') return 'ReLU²'
+  if (a === 'relu') return 'ReLU'
+  if (a === 'tanh') return 'Tanh'
+  return raw.toUpperCase()
+}
+
 export function buildSemanticTree(
   spec: ArchSpec,
   rawTensors: TensorInfo[] = [],

@@ -5,6 +5,7 @@ import type { ArchSpec } from '../../engine/spec'
 import type { DetailPreset, DiagramLayout } from '../../engine/semantic/types'
 import {
   DEFAULT_FLOW_PROMPT,
+  findFlowStageIndexForNode,
   tokenizePrompt,
   type FlowStage,
   type FlowToken,
@@ -24,7 +25,9 @@ import {
   createTextPlane,
   createTokenRowTexture,
   frontPoint,
+  resolveFlowAnimator,
   tokenCount,
+  type AnimatorBlockHandle,
   type AtlasArrow,
   type AtlasBlock,
   type AtlasLayout,
@@ -56,6 +59,8 @@ export interface Scene3DCanvasProps {
   onRegisterCapturePng?: (fn: (() => Promise<Blob | null>) | null) => void
   /** 'explore' = full-model viewer (no playback UI); 'tour' = guided step-by-step walkthrough. */
   mode?: 'explore' | 'tour'
+  /** Optional VLM tower filter in explore mode ('all' | 'vision' | 'projector' | 'text'). */
+  stageFilter?: 'all' | 'vision' | 'projector' | 'text'
   /** Shown as a "Start Full Tour" button in explore mode. */
   onStartTour?: () => void
 }
@@ -97,6 +102,7 @@ interface Content {
   reg: ResourceRegistry
   root: THREE.Group
   blocks: Map<string, BlockRuntime>
+  handles: Map<string, AnimatorBlockHandle>
   pickables: THREE.Object3D[]
   arrows: Array<{ a: AtlasArrow; mat: THREE.MeshBasicMaterial; op: number }>
   texts: Array<{ t: AtlasText; mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }>
@@ -260,6 +266,28 @@ function buildContent(atlas: AtlasLayout, preset: DetailPreset): Content {
     blocks.set(blk.id, { blk, mesh, mat, basic, label, labelMat, halo: null, dims: null, hl: 0, dim: 0 })
   }
 
+  const handles = new Map<string, AnimatorBlockHandle>()
+  for (const [id, rt] of blocks) {
+    handles.set(id, {
+      blk: rt.blk,
+      setFill(fill: number) {
+        if (rt.mat) rt.mat.uniforms.uFill.value = fill
+      },
+      setBand(slot: 'A' | 'B', axis: 0 | 1, pos: number, weight = 1) {
+        if (!rt.mat) return
+        const vec = (slot === 'A' ? rt.mat.uniforms.uBandA.value : rt.mat.uniforms.uBandB.value) as THREE.Vector4
+        vec.set(axis, pos, 0, weight)
+      },
+      setFocusCell(u: number, vTop: number, weight = 1) {
+        if (!rt.mat) return
+        ;(rt.mat.uniforms.uFocusCell.value as THREE.Vector3).set(u, vTop, weight)
+      },
+      frontPoint(u: number, vTop: number, out: THREE.Vector3) {
+        return frontPoint(rt.blk, u, vTop, out)
+      },
+    })
+  }
+
   const arrows: Content['arrows'] = []
   for (const a of atlas.arrows) {
     const m = createArrowMesh(reg, a)
@@ -385,7 +413,7 @@ function buildContent(atlas: AtlasLayout, preset: DetailPreset): Content {
     sections.push({ label, mats, lineMat, h: sec.top - sec.bottom })
   }
 
-  return { atlas, reg, root, blocks, pickables, arrows, texts, streams, threads, tileCursor, sections }
+  return { atlas, reg, root, blocks, handles, pickables, arrows, texts, streams, threads, tileCursor, sections }
 }
 
 function ensureHalo(c: Content, rt: BlockRuntime): THREE.Mesh {
@@ -448,6 +476,7 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
     focusTrigger = 0,
     onRegisterCapturePng,
     mode = 'tour',
+    stageFilter = 'all',
     onStartTour,
   } = props
 
@@ -491,6 +520,8 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
   )
 
   const live = useRef({
+    spec,
+    preset,
     activeStage,
     stageIdx,
     isPlaying,
@@ -500,8 +531,22 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
     flowTimeline,
     tokens,
     mode,
+    stageFilter,
   })
-  live.current = { activeStage, stageIdx, isPlaying, playbackSpeed, followCamera, selectedNodeId, flowTimeline, tokens, mode }
+  live.current = {
+    spec,
+    preset,
+    activeStage,
+    stageIdx,
+    isPlaying,
+    playbackSpeed,
+    followCamera,
+    selectedNodeId,
+    flowTimeline,
+    tokens,
+    mode,
+    stageFilter,
+  }
   const modeRef = useRef(mode)
   modeRef.current = mode
   const onSelectRef = useRef(onSelectNode)
@@ -700,11 +745,24 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
     let raf = 0
     let last = performance.now()
     let stageT0 = performance.now()
+    let pausedElapsedSec = 0
+    let wasPlaying = false
     let lastStageKey = ''
+    let lastCascadeIdx = -1
+    let lastCascadeChunk = -1
     const tmpA = new THREE.Vector3()
     const tmpB = new THREE.Vector3()
+    const tmpC = new THREE.Vector3()
     const up = new THREE.Vector3(0, 1, 0)
     const dir = new THREE.Vector3()
+    const tmpBox = new THREE.Box3()
+    const winBox = new THREE.Box3()
+
+    const streamMatchesFilter = (blk: AtlasBlock, filter: 'all' | 'vision' | 'projector' | 'text') => {
+      if (filter === 'all') return true
+      if (filter === 'projector') return blk.stream === 'proj'
+      return blk.stream === filter
+    }
 
     const setThread = (th: Thread, a: THREE.Vector3, b: THREE.Vector3, phase: number) => {
       dir.subVectors(b, a)
@@ -733,31 +791,96 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
       const L = live.current
       if (c) {
         const isTour = L.mode === 'tour'
-        const stage = isTour ? L.activeStage : null
-        const stageKey = stage ? `${stage.id}:${L.stageIdx}` : ''
+        const exploreStageIdx =
+          !isTour && L.selectedNodeId ? findFlowStageIndexForNode(L.flowTimeline, L.selectedNodeId) : -1
+        const exploreStage = exploreStageIdx >= 0 ? L.flowTimeline[exploreStageIdx] : null
+        const stage = isTour ? L.activeStage : exploreStage
+        const stageKey = isTour && stage ? `${stage.id}:${L.stageIdx}` : ''
+        const speed = Math.max(0.25, L.playbackSpeed || 1)
+        const dwell = Math.max(0.5, stage?.dwell ?? 1)
         if (stageKey !== lastStageKey) {
           lastStageKey = stageKey
           stageT0 = now
+          pausedElapsedSec = 0
+          lastCascadeIdx = -1
+          lastCascadeChunk = -1
+        } else if (wasPlaying !== L.isPlaying) {
+          // Preserve timeline phase when toggling Play <-> Pause on the same step.
+          const playDur = (2.35 * dwell) / speed
+          const loopDur = (3.8 * dwell) / speed
+          if (L.isPlaying) {
+            const frac = (pausedElapsedSec / loopDur) % 1.15
+            stageT0 = now - Math.min(0.95, frac) * playDur
+          } else {
+            const frac = Math.min(0.9999, (now - stageT0) / 1000 / playDur)
+            pausedElapsedSec = frac * loopDur
+          }
         }
+        wasPlaying = L.isPlaying
         const flow = stage ? c.atlas.flows.get(stage.id) : undefined
-        const spotlight = Boolean(flow) && (L.stageIdx > 0 || L.isPlaying || Boolean(L.selectedNodeId))
-        const speed = Math.max(0.25, L.playbackSpeed || 1)
-        const elapsedStage = (now - stageT0) / 1000
-        // While playing, each step's sweep finishes before the toolbar advances (2.4 s / speed); paused, it loops.
-        const s = L.isPlaying
-          ? Math.min(0.9999, elapsedStage / (2.0 / speed))
-          : Math.min(0.9999, (elapsedStage / (3.6 / speed)) % 1.18)
+        const animator = flow ? resolveFlowAnimator(flow, L.spec) : null
+        const filterActive = !isTour && L.stageFilter !== 'all'
+        const spotlight =
+          (Boolean(flow) && (isTour ? L.stageIdx > 0 || L.isPlaying || Boolean(L.selectedNodeId) : Boolean(L.selectedNodeId))) ||
+          filterActive
+
+        let s = 0
+        if (isTour) {
+          if (L.isPlaying) {
+            const elapsedPlay = (now - stageT0) / 1000
+            s = Math.min(0.9999, elapsedPlay / ((2.35 * dwell) / speed))
+          } else {
+            pausedElapsedSec += realDt
+            s = Math.min(0.9999, (pausedElapsedSec / ((3.8 * dwell) / speed)) % 1.15)
+          }
+        }
+
+        // Sequential flows (layer cascades) advance layer by layer without skipping steps.
+        const isSeq = Boolean(isTour && animator?.isSequential && flow && flow.pairs.length > 0)
+        const nPairs = flow?.pairs.length ?? 0
+        let cIdx = -1
+        let cS = s
+        if (isSeq && flow) {
+          const targetIdx = Math.min(nPairs - 1, Math.floor(s * nPairs))
+          if (L.isPlaying && lastCascadeIdx >= 0 && targetIdx > lastCascadeIdx + 1) {
+            cIdx = lastCascadeIdx + 1
+            cS = 0.85
+          } else {
+            cIdx = targetIdx
+            cS = Math.min(0.9999, s * nPairs - cIdx)
+          }
+          lastCascadeIdx = cIdx
+          // Keep the camera sliding down long cascades (e.g. 34-layer Gemma 3) so every layer is visible.
+          if (L.followCamera && nPairs > 6 && now >= eng.userOverrideUntil) {
+            const chunk = Math.floor(cIdx / 3)
+            if (chunk !== lastCascadeChunk) {
+              lastCascadeChunk = chunk
+              winBox.makeEmpty()
+              const winLo = Math.max(0, chunk * 3 - 1)
+              const winHi = Math.min(nPairs - 1, chunk * 3 + 4)
+              for (let i = winLo; i <= winHi; i++) {
+                const pair = flow.pairs[i]
+                const dBlk = c.atlas.blockById.get(pair.dst)
+                const aBlk = pair.b ? c.atlas.blockById.get(pair.b) : undefined
+                const mBlk = pair.b ? c.atlas.blockById.get(pair.b.replace(/_attn$/, '_mlp')) : undefined
+                for (const kb of [dBlk, aBlk, mBlk]) if (kb) winBox.union(blockBox(kb, tmpBox))
+              }
+              if (!winBox.isEmpty()) eng.goal = frameGoal(eng, winBox, 1.16, CAM_DIR)
+            }
+          }
+        }
+        const activePairs = isSeq && flow ? [flow.pairs[cIdx]] : (flow?.pairs ?? [])
 
         const dst = new Set<string>()
         const src = new Set<string>()
         const focus = new Set<string>(flow?.focus ?? [])
-        for (const p of flow?.pairs ?? []) {
+        for (const p of activePairs) {
           dst.add(p.dst)
           if (p.a) src.add(p.a)
           if (p.b) src.add(p.b)
         }
 
-        // Dimension brackets only for the front-most destination blocks (avoids repeated labels per head).
+        // Dimension brackets only for the front-most destination blocks (or selected blocks in Preset 3).
         const dimsBudget = new Set<string>()
         for (const p of flow?.pairs ?? []) {
           if (dimsBudget.size >= 3) break
@@ -775,7 +898,8 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
         for (const rt of c.blocks.values()) {
           const id = rt.blk.id
           const hlT = dst.has(id) ? 1 : src.has(id) ? 0.55 : focus.has(id) ? 0.3 : 0
-          const dimT = spotlight && !focus.has(id) ? (rt.blk.condensed ? 0.5 : 0.62) : 0
+          const inFocus = flow ? focus.has(id) : streamMatchesFilter(rt.blk, L.stageFilter)
+          const dimT = spotlight && !inFocus ? (rt.blk.condensed ? 0.5 : isTour ? 0.62 : 0.48) : 0
           rt.hl += (hlT - rt.hl) * k
           rt.dim += (dimT - rt.dim) * k
           if (rt.mat) {
@@ -802,7 +926,9 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
           } else if (dst.has(id)) {
             ensureHalo(c, rt)
           }
-          const showDims = preset >= 2 && ((dimsBudget.has(id)) || eng.hover?.id === id)
+          const showDims =
+            (L.preset >= 2 && (dimsBudget.has(id) || eng.hover?.id === id)) ||
+            (!isTour && L.preset >= 3 && focus.has(id) && rt.blk.z > -0.5)
           if (showDims) ensureDims(c, rt)
           if (rt.dims) rt.dims.visible = showDims
         }
@@ -817,7 +943,7 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
           setThread(th, a, b, phase)
         }
 
-        // Drive the compute animation for the active step.
+        // Delegate compute animation to the resolved modular flow animator plugin.
         let readout = ''
         const colName = (blk: AtlasBlock, i: number) => {
           if (blk.stream === 'text') {
@@ -826,114 +952,23 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
           }
           return `#${i}`
         }
-        if (flow && flow.kind !== 'focus') {
-          let pairCount = 0
-          for (const p of flow.pairs) {
-            const d = c.blocks.get(p.dst)
-            if (!d?.mat) continue
-            pairCount += 1
-            if (pairCount > 10) break
-            const A = p.a ? c.blocks.get(p.a) : undefined
-            const B = p.b ? c.blocks.get(p.b) : undefined
-            const Tn = tokenCount(d.blk)
-            const prog = s * Tn
-            const t = Math.min(Tn - 1, Math.floor(prog))
-            const q = prog - t
-            const du = d.mat.uniforms
-            const tPos = (t + 0.5) / Tn
-            du.uFill.value = tPos
-            const drawThreads = pairCount <= 3
-            const bandOn = (rt: BlockRuntime | undefined, axis: 0 | 1, pos: number, slot: 'A' | 'B') => {
-              if (!rt?.mat) return
-              const vec = (slot === 'A' ? rt.mat.uniforms.uBandA.value : rt.mat.uniforms.uBandB.value) as THREE.Vector4
-              vec.set(axis, pos, 0, 1)
-            }
-            const tokenBand = (rt: BlockRuntime | undefined, idx: number, slot: 'A' | 'B') => {
-              if (!rt?.mat || !rt.blk.tokenAxis) return null
-              const n = tokenCount(rt.blk)
-              const pos = (Math.min(n - 1, idx) + 0.5) / n
-              bandOn(rt, rt.blk.tokenAxis === 'x' ? 0 : 1, pos, slot)
-              return rt.blk.tokenAxis === 'x' ? frontPoint(rt.blk, pos, 0.5, new THREE.Vector3()) : frontPoint(rt.blk, 0.5, pos, new THREE.Vector3())
-            }
-            const outFeat = d.blk.tokenAxis === 'y' ? d.blk.cx : d.blk.cy
-            const feat = Math.min(outFeat - 1, Math.floor(q * outFeat))
-            if (pairCount === 1) {
-              const tl = colName(d.blk, t)
-              if (flow.kind === 'matmul') {
-                const kA = A ? (A.blk.tokenAxis === 'y' ? A.blk.cx : A.blk.cy) : 0
-                const kB = B ? (d.blk.tokenAxis === 'y' ? B.blk.cy : B.blk.cx) : 0
-                const K = kB || kA
-                const aName = kB && kA && kB !== kA ? `concat(${Math.round(kB / kA)} heads)` : (A?.blk.name ?? 'x')
-                readout = `${d.blk.name}[${tl}, ${feat}] = sum over ${K.toLocaleString('en-US')} of ${aName} x ${B?.blk.name ?? 'W'}`
-              } else if (flow.kind === 'attn') {
-                const causal = d.blk.mask === 1 || d.blk.mask === 2 || d.blk.mask === 4
-                const j = Math.min(Tn - 1, Math.floor(q * (causal ? t + 1 : Tn)))
-                readout = `score[query ${tl}, key ${colName(d.blk, j)}] = Q . K / sqrt(d)${causal ? `   (keys after ${tl} are masked)` : ''}`
-              } else if (flow.kind === 'context') {
-                const causal = A?.blk.mask === 1 || A?.blk.mask === 2 || A?.blk.mask === 4
-                const j = Math.min(Tn - 1, Math.floor(q * (causal ? t + 1 : Tn)))
-                readout = `out[${tl}] += p[${tl}, ${colName(d.blk, j)}] x V[${colName(d.blk, j)}]`
-              } else if (flow.kind === 'lookup') {
-                const tokId = c.atlas.columnTokenIds[t]
-                readout = `${d.blk.name}[${tl}] = row ${tokId ?? '?'} of ${B?.blk.name ?? 'W_E'}`
-              } else if (flow.kind === 'add') {
-                readout = `${d.blk.name}[${tl}] = ${A?.blk.name ?? 'x'}[${tl}] + ${B?.blk.name ?? 'f(x)'}[${tl}]`
-              } else {
-                readout = `${d.blk.name}: token ${tl} (${t + 1} of ${Tn})`
-              }
-            }
-            if (flow.kind === 'matmul') {
-              const cellU = d.blk.tokenAxis === 'y' ? q : tPos
-              const cellV = d.blk.tokenAxis === 'y' ? tPos : q
-              ;(du.uFocusCell.value as THREE.Vector3).set(cellU, cellV, 1)
-              frontPoint(d.blk, cellU, cellV, tmpB)
-              const pa = tokenBand(A, t, 'A')
-              if (!pa && A && A.blk.render !== 'tensor') frontPoint(A.blk, 0.5, 0.5, tmpA)
-              else if (pa) tmpA.copy(pa)
-              if (drawThreads && A) addThread(tmpA, tmpB, (q * 3) % 1)
-              if (B) {
-                const axis: 0 | 1 = d.blk.tokenAxis === 'y' ? 0 : 1
-                bandOn(B, axis, q, 'B')
-                const pb = axis === 0 ? frontPoint(B.blk, q, 0.5, new THREE.Vector3()) : frontPoint(B.blk, 0.5, q, new THREE.Vector3())
-                if (drawThreads) addThread(pb, tmpB, (q * 3 + 0.5) % 1)
-              }
-            } else if (flow.kind === 'map' || flow.kind === 'add') {
-              const center = d.blk.tokenAxis === 'y' ? frontPoint(d.blk, 0.5, tPos, tmpB) : frontPoint(d.blk, tPos, 0.5, tmpB)
-              const pa = tokenBand(A, t, 'A')
-              const pb = tokenBand(B, t, 'B')
-              if (drawThreads && pa && A !== d) addThread(pa, center, q)
-              if (drawThreads && pb && B !== d) addThread(pb, center, (q + 0.5) % 1)
-            } else if (flow.kind === 'attn') {
-              const causal = d.blk.mask === 1 || d.blk.mask === 2 || d.blk.mask === 4
-              const j = Math.min(Tn - 1, Math.floor(q * (causal ? t + 1 : Tn)))
-              const ju = (j + 0.5) / Tn
-              ;(du.uFocusCell.value as THREE.Vector3).set(ju, tPos, 1)
-              frontPoint(d.blk, ju, tPos, tmpB)
-              const pa = tokenBand(A, t, 'A')
-              const pb = tokenBand(B, j, 'B')
-              if (drawThreads && pa) addThread(pa, tmpB, q)
-              if (drawThreads && pb) addThread(pb, tmpB, (q + 0.5) % 1)
-            } else if (flow.kind === 'context') {
-              const causal = A?.blk.mask === 1 || A?.blk.mask === 2 || A?.blk.mask === 4
-              const j = Math.min(Tn - 1, Math.floor(q * (causal ? t + 1 : Tn)))
-              ;(du.uFocusCell.value as THREE.Vector3).set(tPos, q, 1)
-              frontPoint(d.blk, tPos, q, tmpB)
-              const pa = tokenBand(A, t, 'A')
-              const pb = tokenBand(B, j, 'B')
-              if (drawThreads && pa) addThread(pa, tmpB, q)
-              if (drawThreads && pb) addThread(pb, tmpB, (q + 0.5) % 1)
-            } else if (flow.kind === 'lookup') {
-              frontPoint(d.blk, tPos, 0.5, tmpB)
-              const pa = tokenBand(A, t, 'A')
-              if (drawThreads && pa) addThread(pa, tmpB, q)
-              if (B?.mat) {
-                const tokId = c.atlas.columnTokenIds[t]
-                const pos = tokId != null ? Math.min(0.9999, (Math.abs(tokId) % B.blk.cx) / B.blk.cx) : 0.5
-                bandOn(B, 0, pos, 'B')
-                if (drawThreads) addThread(frontPoint(B.blk, pos, 0.5, new THREE.Vector3()), tmpB, (q + 0.5) % 1)
-              }
-            }
-          }
+        if (isTour && flow && animator) {
+          const res = animator.animate({
+            flow,
+            progress: s,
+            subProgress: cS,
+            activeIndex: cIdx,
+            completedPairs: isSeq && cIdx > 0 ? flow.pairs.slice(0, cIdx) : [],
+            activePairs,
+            tokenLabel: colName,
+            columnTokenIds: c.atlas.columnTokenIds,
+            block: id => (id ? c.handles.get(id) : undefined),
+            addThread,
+            tmpA,
+            tmpB,
+            tmpC,
+          })
+          readout = res.readout
         }
 
         // Hover dependency preview (bbycroft style): show what feeds the hovered cell.
@@ -979,12 +1014,13 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
           roEl.textContent = readout
           roEl.style.display = readout ? 'block' : 'none'
         }
+        const activeCaptionStage = isTour ? stage : null
         // Floating caption pinned above the main tensor of the current step (clamped to the free area).
         const capEl = captionElRef.current
         if (capEl) {
-          const anchorId = flow?.pairs[0]?.dst ?? flow?.focus[0]
+          const anchorId = isTour ? (flow?.pairs[0]?.dst ?? flow?.focus[0]) : undefined
           const anchor = anchorId && spotlight ? c.atlas.blockById.get(anchorId) : undefined
-          if (anchor && stage) {
+          if (anchor && activeCaptionStage) {
             tmpA.set(anchor.x, anchor.y + anchor.dy / 2 + (anchor.dimX ? 2.2 : 1.0), anchor.z + anchor.dz / 2).project(camera)
             const capW = capEl.offsetWidth || 260
             const capH = capEl.offsetHeight || 60
@@ -1080,7 +1116,7 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
       // Camera easing toward the current goal.
       if (eng.goal) {
         // Orbit-style easing: target, viewing direction and distance converge separately (no swooping through geometry).
-        const a = 1 - Math.exp(-realDt * 2.6)
+        const a = 1 - Math.exp(-realDt * 4.2)
         const off = tmpA.copy(camera.position).sub(controls.target)
         const curDist = Math.max(0.01, off.length())
         off.divideScalar(curDist)
@@ -1173,22 +1209,54 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
   const focusStage = (force: boolean) => {
     const eng = engineRef.current
     const c = eng?.content
-    if (!eng || !c || !activeStage) return
+    if (!eng || !c) return
+    const isTour = modeRef.current === 'tour'
+    const targetStage = isTour
+      ? activeStage
+      : selectedNodeId
+        ? flowTimeline[findFlowStageIndexForNode(flowTimeline, selectedNodeId)] ?? null
+        : null
+    if (!targetStage) return
     if (!force && performance.now() < eng.userOverrideUntil) return
-    const flow = c.atlas.flows.get(activeStage.id)
+    const flow = c.atlas.flows.get(targetStage.id)
     if (!flow || flow.focus.length === 0) return
     const box = new THREE.Box3()
     const tmp = new THREE.Box3()
-    const hero = activeStage.id === 'input_tokens' || activeStage.id === 'image_input'
-    const ids = hero ? c.atlas.heroIds : flow.focus
+    const hero = isTour && (targetStage.id === 'input_tokens' || targetStage.id === 'image_input')
+    let ids = hero ? c.atlas.heroIds : flow.focus
+    // For tall cascades (e.g. 34-layer models), frame the initial 6 layers so they stay legible.
+    if (flow.kind === 'cascade' && flow.pairs.length > 6) {
+      ids = flow.pairs.slice(0, 6).flatMap(p => (p.b ? [p.dst, p.b, p.b.replace(/_attn$/, '_mlp')] : [p.dst]))
+    }
     for (const id of ids) {
       const b = c.atlas.blockById.get(id)
       if (b) box.union(blockBox(b, tmp))
     }
     if (box.isEmpty()) return
-    eng.goal = frameGoal(eng, box, hero ? 1.0 : 1.12, hero ? CAM_DIR : stageViewDir(activeStage.id))
+    eng.goal = frameGoal(eng, box, hero ? 1.0 : 1.12, hero ? CAM_DIR : stageViewDir(targetStage.id))
     if (force) eng.userOverrideUntil = 0
   }
+
+  const prevFilter = useRef(stageFilter)
+  useEffect(() => {
+    if (mode !== 'explore' || stageFilter === prevFilter.current) return
+    prevFilter.current = stageFilter
+    const eng = engineRef.current
+    const c = eng?.content
+    if (!eng || !c) return
+    eng.userOverrideUntil = 0
+    if (stageFilter === 'all') {
+      eng.goal = frameGoal(eng, c.atlas.bounds, 1.04)
+      return
+    }
+    const wantStream = stageFilter === 'projector' ? 'proj' : stageFilter
+    const box = new THREE.Box3()
+    const tmp = new THREE.Box3()
+    for (const blk of c.atlas.blocks) {
+      if (blk.stream === wantStream) box.union(blockBox(blk, tmp))
+    }
+    if (!box.isEmpty()) eng.goal = frameGoal(eng, box, 1.08, CAM_DIR)
+  }, [stageFilter, mode])
 
   const lastFocusKey = useRef('')
   useEffect(() => {

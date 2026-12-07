@@ -396,7 +396,7 @@ describe('Semantic Architecture Diagram Engine', () => {
     expect(svg).toContain('Causal Mask + Softmax')
     expect(svg).toContain('Value Aggregation')
     expect(svg).toContain('Elementwise Product')
-    expect(svg).toContain('SILU Non-Linearity')
+    expect(svg).toContain('SiLU Non-Linearity')
   })
 
   it('computes magnified side insets with projection rays and non-overlapping layout', () => {
@@ -431,8 +431,8 @@ describe('Semantic Architecture Diagram Engine', () => {
     expect(svg).toContain('<polygon points=')
     expect(svg).toContain('class="leader"')
     expect(svg).toContain('class="inset-accent"')
-    // Expanded FFN label must be offset left of the MAG ▶ pill rather than centered at cx=470
-    expect(svg).toContain('MAG ▶')
+    // Expanded FFN label must be offset left of the DETAIL ▶ pill rather than centered at cx=470
+    expect(svg).toContain('DETAIL ▶')
     expect(svg).not.toMatch(/<text x="470"[^>]*>Feed forward<\/text>/)
     expect(layout.width).toBe(1600)
   })
@@ -846,5 +846,13 @@ describe('Multimodal VLMs (Gemma 3, Qwen2.5-VL, Llama-3.2-Vision) across Presets
     expect(findNode(slidingTree, 'layer_0_softmax')!.label).toContain('Sliding Window Causal')
     expect(findNode(globalTree, 'layer_5_attention')!.sublabel).toContain('Full Global')
     expect(findNode(globalTree, 'layer_5_softmax')!.label).toBe('Causal Mask + Softmax')
+
+    // 2D SVG includes norm-mode & hybrid recipe callouts + pill sublabels
+    const layout = computeDiagramLayout(slidingTree, gemmaTextSpec, baseState({ preset: 2 }))
+    const svg = renderSemanticDiagram(layout, gemmaTextSpec, baseState({ preset: 2 }))
+    expect(svg).toContain('4-Norm Sandwich')
+    expect(svg).toContain('Hybrid Sliding/Full')
+    expect(svg).toContain('Sliding')
+    expect(svg).toContain('W=1024')
   })
 })

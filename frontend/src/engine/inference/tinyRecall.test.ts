@@ -488,7 +488,7 @@ describe('TensorVolume & InferenceWalkthrough UI', () => {
     }
   })
 
-  it('keeps the transport (Previous, Next, Step X of Y, Animate Slice) in a fixed top zone above the scrollable body', async () => {
+  it('keeps the transport (Play, Previous, Next, Step X of Y) in a fixed top zone above the scrollable body', async () => {
     ensureDialogPolyfill()
     const container = document.createElement('div')
     document.body.appendChild(container)
@@ -522,11 +522,13 @@ describe('TensorVolume & InferenceWalkthrough UI', () => {
 
     const prevBtn = navBar.querySelector('button[aria-label="Previous step"]') as HTMLButtonElement
     const nextBtn = navBar.querySelector('button[aria-label="Next step"]') as HTMLButtonElement
-    const animateBtn = navBar.querySelector('.inference-animate-toggle') as HTMLButtonElement
+    const playBtn = navBar.querySelector('button.tour-play-btn') as HTMLButtonElement
     expect(prevBtn.disabled).toBe(true)
     expect(nextBtn.disabled).toBe(false)
-    expect(animateBtn.textContent).toBe('Pause Slice')
-    expect(animateBtn.getAttribute('aria-pressed')).toBe('true')
+    expect(playBtn.getAttribute('aria-label')).toBe('Play tour')
+    // No misleading per-card "Watch in 3D" or slice toggles: one transport drives both views
+    expect(dialog.querySelector('.tour-watch-btn')).toBeNull()
+    expect(dialog.querySelector('.inference-animate-toggle')).toBeNull()
 
     await act(async () => {
       nextBtn.click()
@@ -534,12 +536,15 @@ describe('TensorVolume & InferenceWalkthrough UI', () => {
     expect(counter()).toMatch(/^Step 2 of \d+$/)
     expect(prevBtn.disabled).toBe(false)
 
+    // The step card and its animated visual follow the shared step index
+    expect(body.querySelector('.sc-card')).not.toBeNull()
+    expect(body.querySelector('.sc-visual svg')).not.toBeNull()
+    expect(body.querySelector('.sc-eyebrow')!.textContent).toMatch(/step 2 of/i)
+
     await act(async () => {
-      animateBtn.click()
+      playBtn.click()
     })
-    expect(animateBtn.textContent).toBe('Animate Slice')
-    expect(animateBtn.getAttribute('aria-pressed')).toBe('false')
-    expect(body.querySelector('.inference-wave-badge.is-live')).toBeNull()
+    expect(playBtn.getAttribute('aria-label')).toBe('Pause tour')
 
     await act(async () => root.unmount())
     container.remove()

@@ -315,6 +315,7 @@ describe('Interactive Token & Vision Flow Simulation Engine', () => {
         'ffn_activation',
         'ffn_down',
         'residual_2',
+        'layer_stack_after',
         'final_norm',
         'lm_head',
         'output_logits',

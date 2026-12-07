@@ -24,8 +24,18 @@ function attnLines(s: ArchSpec, n: LayoutedNode): [string, string][][] {
   }
 
   const k = s.attention.kind
+  const layerType = s.layer_types?.[n.layerIndex ?? 0]
+  const isSliding = Boolean(
+    s.attention?.sliding_window && (!s.layer_types || layerType === 'sliding_attention')
+  )
   if (s.modality === 'vlm' && s.fusion?.image_token_bidirectional) {
-    return [[['Prefix-Bidir + ', 'accent-dark'], ['Causal', 'white']], [[`${k} attention`, 'white']]]
+    if (isSliding) {
+      return [[['Prefix-Bidir + ', 'accent-dark'], [`Sliding W=${s.attention.sliding_window}`, 'white']], [[`${k} attention`, 'white']]]
+    }
+    return [[['Prefix-Bidir + ', 'accent-dark'], [s.layer_types ? 'Full Causal' : 'Causal', 'white']], [[`${k} attention`, 'white']]]
+  }
+  if (isSliding) {
+    return [[['Sliding ', 'accent-dark'], [`W=${s.attention.sliding_window}`, 'white']], [[`${k} causal attention`, 'white']]]
   }
   if (k === 'MLA') {
     return [[['Multi-head ', 'white'], ['Latent', 'accent-dark']], [['Attention', 'white']]]
@@ -102,8 +112,8 @@ export function renderSemanticDiagram(
     g.text(450, 92, `Isolated Component View · ${spec.name}`, 16, '', 'middle', 500)
   } else {
     const title = displayName(spec.name.slice(spec.name.lastIndexOf('/') + 1) || spec.name)
-    const titleSize = fitFontSize(title, Math.max(520, primaryCx * 1.6), 46, true)
-    g.text(primaryCx, 74, title, titleSize, 'accent', 'middle', 800)
+    const titleSize = fitFontSize(title, Math.max(520, primaryCx * 1.6), 44, true)
+    g.text(primaryCx, 54, title, titleSize, 'accent', 'middle', 800)
   }
 
   // Draw Vision Containers (if present)
@@ -216,17 +226,17 @@ export function renderSemanticDiagram(
 
     // Top Output Arrow
     if (head) {
-      g.arrow(head.cx, head.y, head.cx, Math.max(96, head.y - 108))
-      g.text(head.cx, Math.max(82, head.y - 124), 'Output logits', 22, 'mono', 'middle')
+      g.arrow(head.cx, head.y, head.cx, Math.max(108, head.y - 96))
+      g.text(head.cx, Math.max(94, head.y - 112), 'Output logits', 22, 'mono', 'middle')
     } else if (visHead) {
-      g.arrow(visHead.cx, visHead.y, visHead.cx, Math.max(96, visHead.y - 72))
+      g.arrow(visHead.cx, visHead.y, visHead.cx, Math.max(108, visHead.y - 72))
       const outLbl =
         visHead.badge === 'CLASSIFIER'
           ? 'Class logits'
           : visHead.badge === 'PROJECTION'
             ? 'Visual embedding'
             : 'Vision features'
-      g.text(visHead.cx, Math.max(82, visHead.y - 86), outLbl, 20, 'mono', 'middle')
+      g.text(visHead.cx, Math.max(94, visHead.y - 86), outLbl, 20, 'mono', 'middle')
     }
 
     // Bottom Input Arrows
@@ -312,7 +322,7 @@ function renderNode(
       const tagW = compact ? 72 : 96
       const tagX = n.rightX - tagW - 8
       g.rect(tagX, n.y + 8, tagW, 18, 5, 'pill')
-      g.text(tagX + tagW / 2, n.y + 20, compact ? 'MAG ▶' : 'MAGNIFIED ▶', 9, 'accent', 'middle', 700)
+      g.text(tagX + tagW / 2, n.y + 20, compact ? 'DETAIL ▶' : 'DETAIL VIEW ▶', 9, 'accent', 'middle', 700)
       if (isInteractive) {
         g.text(tagX - 11, n.y + 22, '−', 17, 'white', 'middle', 700)
       }
@@ -347,7 +357,7 @@ function renderNode(
       g.text((textLeft + textRight) / 2, n.y + n.height / 2 + fSize * 0.35, fLabel, fSize, '', 'middle')
 
       g.rect(tagX, n.y + (n.height - 18) / 2, tagW, 18, 5, 'pill')
-      g.text(tagX + tagW / 2, n.y + n.height / 2 + 3, n.width < 260 ? 'MAG ▶' : 'MAGNIFIED ▶', 9, 'accent', 'middle', 700)
+      g.text(tagX + tagW / 2, n.y + n.height / 2 + 3, n.width < 260 ? 'DETAIL ▶' : 'DETAIL VIEW ▶', 9, 'accent', 'middle', 700)
       if (isInteractive) {
         g.text(tagX - 10, n.y + n.height / 2 + 5, '−', 16, 'black', 'middle', 700)
       }
@@ -384,7 +394,9 @@ function renderNode(
         : 'pill'
 
   g.rect(n.x, n.y, n.width, n.height, 14, pillCls)
-  const ideal = n.height < 42 ? 15 : 21
+  const ideal = n.height < 42 ? 15 : 19
+  const pillSub = n.sublabel || n.shape_str
+  const showSub = Boolean(pillSub) && n.height >= 44 && !n.isExpanded && n.kind !== 'tokenized_text' && n.kind !== 'image_input'
   if (n.isExpanded) {
     const tagW = 64
     const tagX = n.rightX - tagW - 8
@@ -394,9 +406,21 @@ function renderNode(
     const labelSize = fitFontSize(n.label, availW, ideal, false)
     g.text((textLeft + textRight) / 2, n.y + n.height / 2 + labelSize * 0.34, n.label, labelSize, '', 'middle', n.kind === 'mm_fusion' ? 600 : undefined)
     g.rect(tagX, n.y + (n.height - 18) / 2, tagW, 18, 5, 'pill')
-    g.text(tagX + tagW / 2, n.y + n.height / 2 + 3, 'MAG ▶', 9, 'accent', 'middle', 700)
+    g.text(tagX + tagW / 2, n.y + n.height / 2 + 3, 'DETAIL ▶', 9, 'accent', 'middle', 700)
     if (isInteractive) {
       g.text(tagX - 10, n.y + n.height / 2 + 5, '−', 16, 'black', 'middle', 700)
+    }
+  } else if (showSub && pillSub) {
+    const padX = n.is_expandable && isInteractive ? 28 : 20
+    const availW = Math.max(60, n.width - padX)
+    const labelSize = fitFontSize(n.label, availW, n.height < 48 ? 14.5 : 16, false)
+    g.text(n.cx, n.y + n.height * 0.42, n.label, labelSize, '', 'middle', n.kind === 'mm_fusion' ? 600 : undefined)
+    const subSize = fitFontSize(pillSub, availW, 10.5, false)
+    if (subSize >= 7.5) {
+      g.text(n.cx, n.y + n.height * 0.77, pillSub, Math.min(10.5, subSize), 'mono', 'middle', 500)
+    }
+    if (n.is_expandable && isInteractive) {
+      g.text(n.rightX - 16, n.y + 18, '+', 14, 'accent', 'middle', 700)
     }
   } else {
     const labelSize = fitFontSize(n.label, n.width - 34, ideal, false)
@@ -440,9 +464,13 @@ function renderChildPill(
 
     const summary = ch.shape_str || ch.sublabel || ''
     const combined = ch.shape_str && ch.sublabel ? `${ch.shape_str} · ${ch.sublabel}` : summary
-    const maxChars = Math.max(8, Math.floor((textRight - textLeft) / (subFontSize * 0.6)))
-    const sub = combined.length <= maxChars ? combined : summary
-    const visibleSub = sub.length <= maxChars ? sub : `${sub.slice(0, maxChars - 1)}…`
+    const availSubW = textRight - textLeft
+    const fitCombined = textWidth(combined, subFontSize, false) <= availSubW
+    const visibleSub = fitCombined
+      ? combined
+      : textWidth(summary, subFontSize, false) <= availSubW
+        ? summary
+        : `${summary.slice(0, Math.max(8, Math.floor(availSubW / (subFontSize * 0.54))) - 1)}…`
     g.raw(`<title>${escapeHtml(`${ch.label} — ${combined}`)}</title>`)
 
     if (ch.width < 220) {

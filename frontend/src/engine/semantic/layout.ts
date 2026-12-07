@@ -1017,7 +1017,7 @@ function computeVlmLayout(root: SemanticNode, spec: ArchSpec, state: WorkspaceSt
   const blkX = llmCx - blkW / 2
 
   // 1. Upper LLM Decoder Tower (LM Head -> Final Norm -> Decoder Block)
-  let y = 180
+  let y = 210
   const headLn = headNode ? makeLayouted(headNode, llmCx, y, 300, 50) : undefined
   if (headLn) {
     rootNodes.push(headLn)
@@ -1435,9 +1435,52 @@ function computeVlmLayout(root: SemanticNode, spec: ArchSpec, state: WorkspaceSt
   const totalWidth = hasMagnified ? 1740 : isMoeOverview ? 1560 : 1100
   const totalHeight = Math.max(maxRootBottom + 100, maxInsetBottom + 80)
 
+  const normTag =
+    spec.norm_mode === 'sandwich'
+      ? ' · 4-Norm Sandwich'
+      : spec.norm_mode === 'post'
+        ? ' · Post-Norm'
+        : spec.norm_mode === 'parallel'
+          ? ' · Parallel Residual'
+          : ''
+  const attnMixTag =
+    spec.attention?.sliding_window && spec.layer_types
+      ? ' · Hybrid Sliding/Full'
+      : spec.attention?.sliding_window
+        ? ` · W=${fmtCount(spec.attention.sliding_window)}`
+        : ''
   const crossLabel = isCrossAttn
     ? ` (${fusion.cross_attention_layers.length} Cross-Attn layers)`
-    : ''
+    : `${normTag}${attnMixTag}`
+
+  const callouts: DiagramLayout['callouts'] = []
+  if (!hasMagnified && !isMoeOverview) {
+    if (spec.vocab_size && headLn) {
+      callouts.push({
+        x: llmCx + 190,
+        y: 132,
+        lines: [[['Vocabulary size of ', ''], [vocabStr(spec.vocab_size), 'accent']]],
+        targetX: llmCx + 140,
+        targetY: headLn.y + 25,
+      })
+    }
+    const a = spec.attention
+    const attnCallout: [string, string][][] = [
+      [[`${a.num_heads} `, 'accent'], ['Q heads', ''], ...(a.kind === 'GQA' || a.kind === 'MQA' ? [[' / ', ''], [`${a.num_kv_heads} `, 'accent'], ['KV', '']] as [string, string][] : [])],
+    ]
+    if (a.sliding_window) {
+      attnCallout.push([['sliding W=', ''], [fmtCount(a.sliding_window), 'accent'], ...(spec.layer_types ? [[' (hybrid)', '']] as [string, string][] : [])])
+    }
+    if (llmStack.attnLayouted) {
+      callouts.push({
+        x: llmCx + blkW / 2 + 26,
+        y: llmStack.attnLayouted.y + 28,
+        lines: attnCallout,
+        targetX: llmStack.attnLayouted.rightX,
+        targetY: llmStack.attnLayouted.y + 44,
+      })
+    }
+  }
 
   return {
     width: totalWidth,
@@ -1450,7 +1493,7 @@ function computeVlmLayout(root: SemanticNode, spec: ArchSpec, state: WorkspaceSt
     spineEdges,
     internalEdges,
     magnifiedInsets,
-    callouts: [],
+    callouts,
     outerContainer: {
       x: llmCx - (blkW + 80) / 2,
       y: (finLn?.topY ?? llmBlkTop) - 24,
@@ -1773,7 +1816,15 @@ export function computeDiagramLayout(
       w: blkW,
       h: blkH,
       numLayers: spec.num_layers,
-      label: `${spec.num_layers} × Decoder blocks`,
+      label: `${spec.num_layers} × Decoder blocks${
+        spec.norm_mode === 'sandwich'
+          ? ' · 4-Norm Sandwich'
+          : spec.norm_mode === 'post'
+            ? ' · Post-Norm'
+            : spec.norm_mode === 'parallel'
+              ? ' · Parallel'
+              : ''
+      }${spec.attention?.sliding_window && spec.layer_types ? ' · Hybrid Sliding/Full' : ''}`,
     },
   }
 }

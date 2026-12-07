@@ -1,4 +1,4 @@
-import type { ArchSpec } from '../../engine/spec'
+import { isLayerMoe, type ArchSpec } from '../../engine/spec'
 import type { FlowStage, VisionPatchGrid } from '../../engine/semantic/flowSimulation'
 import type { AtlasRole } from './scene3dModels'
 
@@ -216,11 +216,13 @@ export function narrateStage(stage: FlowStage, ctx: NarrationCtx): StageNarratio
         headline: 'Score every pair of tokens, then softmax',
         body: [
           `For each query token (a row) the model takes the dot product with every key token (a column) and divides by sqrt(${isV ? v?.attention?.head_dim ?? '' : dh}). Big score = "this token is relevant to me".`,
-          m === 'causal' || m === 'sliding_window'
-            ? 'The hatched upper triangle is the causal mask: future tokens get a score of minus infinity, so they receive exactly zero attention.'
-            : m === 'windowed'
-              ? 'Hatched cells lie outside the local window and are ignored.'
-              : 'There is no mask here: every token can attend to every other token.',
+          m === 'prefix_bidirectional'
+            ? `Image prefix tokens attend to all image tokens bidirectionally; text tokens use causal masking${spec.attention?.sliding_window && spec.layer_types?.[ctx.layer] === 'sliding_attention' ? ` with a local window of ${n(spec.attention.sliding_window)} tokens` : ''}.`
+            : m === 'causal' || m === 'sliding_window'
+              ? 'The hatched upper triangle is the causal mask: future tokens get a score of minus infinity, so they receive exactly zero attention.'
+              : m === 'windowed'
+                ? 'Hatched cells lie outside the local window and are ignored.'
+                : 'There is no mask here: every token can attend to every other token.',
           'Softmax then turns each row into probabilities that add up to 1.',
         ],
         legend: [
@@ -399,9 +401,11 @@ export function narrateStage(stage: FlowStage, ctx: NarrationCtx): StageNarratio
         chapter: 'Projector',
         headline: 'Translate image features into "word" space',
         body: [
-          spec.projector && spec.projector.spatial_merge_size > 1
-            ? `Neighboring ${spec.projector.spatial_merge_size} x ${spec.projector.spatial_merge_size} patches are merged into one token, cutting ${n(Np)} patches down to ${n(grid?.mergedTokens)} image tokens.`
-            : 'The vision features are selected for the language model.',
+          spec.projector?.kind === 'gemma3_avg_pool_proj'
+            ? `2D average pooling (${spec.projector.spatial_merge_size} x ${spec.projector.spatial_merge_size} window) downsamples ${n(Np)} patches down to ${n(grid?.mergedTokens)} image tokens, followed by mm_soft_emb_norm.`
+            : spec.projector && spec.projector.spatial_merge_size > 1
+              ? `Neighboring ${spec.projector.spatial_merge_size} x ${spec.projector.spatial_merge_size} patches are merged into one token, cutting ${n(Np)} patches down to ${n(grid?.mergedTokens)} image tokens.`
+              : 'The vision features are selected for the language model.',
           `A small learned network then maps them to ${n(spec.projector?.out_dim ?? H)} numbers each, the same width as the text embeddings, so the language model can read them like words.`,
         ],
         legend: [
@@ -421,6 +425,58 @@ export function narrateStage(stage: FlowStage, ctx: NarrationCtx): StageNarratio
         ],
         legend: [{ role: 'adapter', text: 'Pink arrow from the projector into the text column.' }],
       }
+    case 'layer_stack_before':
+    case 'layer_stack_after':
+    case 'vision_layer_stack_before':
+    case 'vision_layer_stack_after': {
+      const isVision = stage.id.startsWith('vision')
+      const [from, to] = stage.layerRange ?? [0, 0]
+      const count = to - from + 1
+      const word = isVision ? 'vision layer' : 'layer'
+      const opened = isVision ? ctx.visionLayer : ctx.layer
+      const facts: string[] = []
+      if (!isVision) {
+        const types = spec.layer_types ?? []
+        if (types.length) {
+          let sliding = 0
+          let full = 0
+          for (let l = from; l <= to; l++) {
+            if (types[l] === 'sliding_attention') sliding += 1
+            else if (types[l]) full += 1
+          }
+          if (sliding && full) facts.push(`In this range, ${sliding} layers use sliding-window attention (window ${n(spec.attention?.sliding_window)}) and ${full} use full attention, following the config's layer_types.`)
+        }
+        if (spec.moe) {
+          let moeCount = 0
+          for (let l = from; l <= to; l++) if (isLayerMoe(spec, l)) moeCount += 1
+          if (moeCount && moeCount < count) facts.push(`${moeCount} of these ${count} layers use the Mixture-of-Experts MLP; the rest use a dense MLP.`)
+          else if (moeCount === count) facts.push(`Every one of them routes each token to ${spec.moe.experts_per_tok} of ${spec.moe.num_experts} experts.`)
+        }
+      } else {
+        const fullIdx = v?.attention?.fullatt_block_indexes ?? []
+        if (v?.attention?.attention_mode === 'windowed_plus_full' && fullIdx.length) {
+          const inRange = fullIdx.filter(i => i >= from && i <= to)
+          if (inRange.length) facts.push(`Layers ${inRange.join(', ')} use full attention over the whole image; the others attend inside local windows.`)
+        }
+      }
+      return {
+        chapter: isVision ? `Vision layers ${from}-${to}` : `Layers ${from}-${to}`,
+        headline:
+          stage.id.endsWith('before')
+            ? `First, ${count} ${word}${count === 1 ? '' : 's'} before the one we opened`
+            : `Repeat for the remaining ${count} ${word}${count === 1 ? '' : 's'}`,
+        body: [
+          `${count === 1 ? `${word[0].toUpperCase()}${word.slice(1)} ${from} does` : `Each of ${word}s ${from}-${to} does`} exactly what ${word} ${opened} just showed: normalize, attend, add; normalize, MLP, add. Same shapes, but every layer has its own weights.`,
+          ...facts,
+          'Watch the residual stream pass down the stack one layer at a time. Early layers tend to handle local patterns; later layers build more abstract features.',
+        ],
+        legend: [
+          { role: 'act', text: 'Green residual stream filling layer by layer.' },
+          { role: 'weight', text: 'Each layer\u2019s attention and MLP weights (condensed).' },
+        ],
+        analogy: 'Like an assembly line of identical stations: each station refines the same product a little more, using its own tools.',
+      }
+    }
     case 'final_norm':
       return {
         chapter: 'Output',

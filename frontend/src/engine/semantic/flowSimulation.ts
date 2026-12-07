@@ -95,6 +95,10 @@ export interface FlowStage {
   moeRouting?: FlowMoeRouting
   topPredictions?: FlowPrediction[]
   minPreset: DetailPreset
+  /** Relative playback time for this step (1 = normal). Long steps such as layer stacks get more. */
+  dwell?: number
+  /** For layer-stack steps: the layer indices this step walks through, in order. */
+  layerRange?: [number, number]
 }
 
 type RawFlowStage = Omit<FlowStage, 'animationKind'>
@@ -1204,7 +1208,9 @@ function buildDecoderLayerAndHeadStages(opts: {
       ? `${qHeads} Q_text heads attending to K_vis, V_vis`
       : `${qHeads} Q heads, ${kvHeads} KV groups, d=${headDim}${
           isVlmPrefixBidir
-            ? ' · Prefix-Bidir + Causal'
+            ? isSlidingLlm
+              ? ` · Prefix-Bidir + Sliding (W=${spec.attention.sliding_window})`
+              : ' · Prefix-Bidir + Full Causal'
             : maskKind === 'sliding_window'
               ? ` · Sliding Window (W=${spec.attention.sliding_window})`
               : ' · Causal'
@@ -2021,12 +2027,91 @@ export function buildFlowTimeline(
     allStages = [...textInputStages, ...decoderStages]
   }
 
+  allStages = insertLayerStackStages(allStages, spec, L, Lv, resolver)
+
   return allStages
     .filter(stage => stage.minPreset <= preset)
     .map(stage => ({
       ...stage,
       animationKind: resolveAnimationKind(stage),
     }))
+}
+
+/**
+ * The opened layer is animated op by op; every other layer has the same structure with its own
+ * weights. Without explicit steps for them the tour would jump from layer L straight to the output,
+ * so insert one step for the layers before L and one for the layers after it (text and vision).
+ */
+function insertLayerStackStages(
+  stages: RawFlowStage[],
+  spec: ArchSpec,
+  L: number,
+  Lv: number,
+  resolver: IdResolver,
+): RawFlowStage[] {
+  const out = [...stages]
+  const add = (opts: {
+    prefix: '' | 'vision_'
+    count: number
+    selected: number
+    container: string
+    firstIds: string[]
+    lastId: string
+    width: number
+    word: string
+  }) => {
+    const { prefix, count, selected, container, firstIds, lastId, width, word } = opts
+    if (count <= 1) return
+    const ref = out.find(s => s.id === lastId)
+    const shape = ref?.tensorShape ?? `[1, S, ${width}]`
+    const dwellFor = (n: number) => Math.max(1.4, Math.min(5.5, 1.0 + n * 0.14))
+    const firstIdx = out.findIndex(s => firstIds.includes(s.id))
+    const stack = (from: number, to: number, where: 'before' | 'after'): RawFlowStage => {
+      const n = to - from + 1
+      return {
+        id: `${prefix}layer_stack_${where}`,
+        title: n === 1 ? `${word} ${from}` : `${word}s ${from}-${to}`,
+        subtitle: `${n} ${n === 1 ? word.toLowerCase() : `${word.toLowerCase()}s`} with the same structure as ${word.toLowerCase()} ${selected}, each with its own weights ${shape}`,
+        formula: n === 1 ? `x_${to + 1} = Block_${from}(x_${from})` : `x_{l+1} = Block_l(x_l),  l = ${from}..${to}`,
+        role: prefix ? 'vision' : 'activation',
+        targetNodeIds: resolver.pick([container], ref?.targetNodeIds ?? []),
+        edgeFlowFromIds: [],
+        edgeFlowToIds: [],
+        tensorShape: shape,
+        minPreset: 1,
+        dwell: dwellFor(n),
+        layerRange: [from, to],
+      }
+    }
+    if (selected > 0 && firstIdx >= 0) out.splice(firstIdx, 0, stack(0, selected - 1, 'before'))
+    const lastIdx = out.findIndex(s => s.id === lastId)
+    if (selected < count - 1 && lastIdx >= 0) out.splice(lastIdx + 1, 0, stack(selected + 1, count - 1, 'after'))
+  }
+  if (spec.vision && spec.modality !== 'llm') {
+    add({
+      prefix: 'vision_',
+      count: spec.vision.num_layers,
+      selected: Lv,
+      container: 'vision_layers_container',
+      firstIds: ['vision_norm_1', 'vision_attention'],
+      lastId: 'vision_residual_2',
+      width: spec.vision.hidden_size,
+      word: 'Vision layer',
+    })
+  }
+  if (spec.modality !== 'vision') {
+    add({
+      prefix: '',
+      count: spec.num_layers,
+      selected: L,
+      container: 'layers_container',
+      firstIds: ['norm_1', 'attention'],
+      lastId: 'residual_2',
+      width: spec.hidden_size,
+      word: 'Layer',
+    })
+  }
+  return out
 }
 
 function candidateStageIdsForNode(nodeId: string): string[] {

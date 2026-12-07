@@ -147,17 +147,20 @@ def main() -> int:
               const tour = document.querySelector('.toolbar-btn-tour')?.getBoundingClientRect();
               const exp = document.querySelector('.btn-export-main')?.getBoundingClientRect();
               const cvs = document.querySelector('.scene3d-host canvas')?.getBoundingClientRect();
+              const bar = document.querySelector('.diagram-workspace-toolbar')?.getBoundingClientRect();
               return {
                 scrubber,
                 overflowX: document.documentElement.scrollWidth > window.innerWidth,
-                tourAboveExport: Boolean(tour && exp && tour.bottom <= exp.top + 1),
+                tourBeforeExport: Boolean(tour && exp && tour.right <= exp.left + 1 && Math.abs(tour.top - exp.top) < 4),
+                toolbarH: bar ? bar.height : 0,
                 canvasW: cvs ? cvs.width : 0,
                 canvasH: cvs ? cvs.height : 0,
               };
             }""")
             assert metrics["scrubber"] == 0, f"Removed scrubber still rendered: {metrics}"
             assert not metrics["overflowX"], f"Horizontal overflow detected: {metrics}"
-            assert metrics["tourAboveExport"], f"Full Tour should sit above Export 3D: {metrics}"
+            assert metrics["tourBeforeExport"], f"Full Tour should sit left of Export 3D on one row: {metrics}"
+            assert 0 < metrics["toolbarH"] < 60, f"Workspace toolbar should be a single row: {metrics}"
             assert metrics["canvasW"] > 300 and metrics["canvasH"] > 200, f"Invalid 3D canvas size: {metrics}"
 
             # 3. Load Qwen3-0.6B 3D Deep, start the Full Tour from the 3D view, step the 3D walkthrough, open Compare
@@ -165,7 +168,9 @@ def main() -> int:
             page.locator(".scene3d-host canvas").wait_for(state="visible", timeout=10000)
             page.wait_for_timeout(450)
             assert page.locator(".flow-sim-bar").count() == 0, "Main 3D view should not show the playback bar"
-            page.locator(".scene3d-start-tour").click()
+            assert page.locator(".scene3d-start-tour").count() == 0, "Duplicate in-canvas tour button should be gone"
+            assert page.locator(".toolbar-btn-tour").count() == 1
+            page.locator(".toolbar-btn-tour").click()
             tour = page.locator("dialog.inference-dialog")
             tour.wait_for(state="visible", timeout=8000)
             tour.locator(".tour3d-stage canvas").wait_for(state="visible", timeout=10000)
@@ -175,8 +180,11 @@ def main() -> int:
             page.wait_for_timeout(300)
             assert "Step 3 of" in tour.locator(".inference-step-counter").inner_text()
             assert tour.get_by_text("Live Tensor Execution").count() == 0
-            tour.get_by_role("tab", name="Summary cards").click()
+            tour.get_by_role("tab", name="Step cards").click()
             page.wait_for_timeout(200)
+            assert "Step 3 of" in tour.locator(".inference-step-counter").inner_text(), "Views must share one step index"
+            tour.locator(".sc-visual svg").wait_for(state="visible", timeout=4000)
+            assert tour.get_by_text("Watch in 3D").count() == 0
             tour.get_by_role("button", name="Close").first.click()
             page.wait_for_timeout(150)
 
