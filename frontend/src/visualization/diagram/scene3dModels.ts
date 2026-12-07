@@ -1,113 +1,39 @@
 import * as THREE from 'three'
-import type { ArchSpec } from '../../engine/spec'
-import type { DetailPreset, LayoutedNode } from '../../engine/semantic/types'
-import type { MaskMode, TensorRole } from '../../engine/semantic/tensorScene'
+import { isLayerMoe, type ArchSpec } from '../../engine/spec'
+import type { DetailPreset } from '../../engine/semantic/types'
+import type { FlowMoeRouting, FlowPrediction, VisionPatchGrid } from '../../engine/semantic/flowSimulation'
 
-export type ExtendedRole = TensorRole | 'input' | 'tokenizer' | 'output'
+/* ------------------------------------------------------------------------------------------------
+ * Tensor Atlas: a bbycroft.net/llm-style 3D layout built directly from the model spec.
+ *
+ * Every tensor is a box whose X / Y extents follow its real dimensions (compressed so that very large
+ * dims stay on screen) and whose shader grid shows the true cell count. Data flows top-to-bottom down a
+ * central residual stream; layer internals branch to the left; attention heads are stacked in depth.
+ * ---------------------------------------------------------------------------------------------- */
 
-export type FlowAnimationKind =
-  | 'tokens'
-  | 'embed'
-  | 'patchify'
-  | 'norm'
-  | 'qkv'
-  | 'rope'
-  | 'softmax'
-  | 'swiglu'
-  | 'moe'
-  | 'merger'
-  | 'residual'
-  | 'logits'
+export type AtlasRole = 'weight' | 'act' | 'agg' | 'vision' | 'adapter' | 'io'
 
-export interface RolePalette {
+export interface RoleStyle {
   base: string
-  highlight: string
   dark: string
-  emissive: string
-  edge: string
-  posScalar: string
-  negScalar: string
+  pos: string
+  neg: string
+  tag: string
+  label: string
 }
 
-export const ROLE_PALETTES: Record<ExtendedRole, RolePalette> = {
-  weights: {
-    base: '#6366f1',
-    highlight: '#4f46e5',
-    dark: '#4338ca',
-    emissive: '#4338ca',
-    edge: '#1e293b',
-    posScalar: '#7dd3fc',
-    negScalar: '#fb923c',
-  },
-  activation: {
-    base: '#22c55e',
-    highlight: '#10b981',
-    dark: '#16a34a',
-    emissive: '#15803d',
-    edge: '#1e293b',
-    posScalar: '#bbf7d0',
-    negScalar: '#facc15',
-  },
-  aggregate: {
-    base: '#f59e0b',
-    highlight: '#d97706',
-    dark: '#d97706',
-    emissive: '#b45309',
-    edge: '#1e293b',
-    posScalar: '#fef08a',
-    negScalar: '#ea580c',
-  },
-  vision: {
-    base: '#a855f7',
-    highlight: '#7c3aed',
-    dark: '#7e22ce',
-    emissive: '#6d28d9',
-    edge: '#1e293b',
-    posScalar: '#e9d5ff',
-    negScalar: '#f472b6',
-  },
-  adapter: {
-    base: '#ec4899',
-    highlight: '#be185d',
-    dark: '#db2777',
-    emissive: '#9d174d',
-    edge: '#1e293b',
-    posScalar: '#fbcfe8',
-    negScalar: '#fb923c',
-  },
-  input: {
-    base: '#3b82f6',
-    highlight: '#1d4ed8',
-    dark: '#2563eb',
-    emissive: '#1e40af',
-    edge: '#1e293b',
-    posScalar: '#bae6fd',
-    negScalar: '#fde047',
-  },
-  tokenizer: {
-    base: '#06b6d4',
-    highlight: '#0e7490',
-    dark: '#0891b2',
-    emissive: '#0e7490',
-    edge: '#1e293b',
-    posScalar: '#a5f3fc',
-    negScalar: '#fb923c',
-  },
-  output: {
-    base: '#10b981',
-    highlight: '#047857',
-    dark: '#059669',
-    emissive: '#047857',
-    edge: '#1e293b',
-    posScalar: '#a7f3d0',
-    negScalar: '#f97316',
-  },
+export const ATLAS_COLORS: Record<AtlasRole, RoleStyle> = {
+  weight: { base: '#7d8fe0', dark: '#5868c2', pos: '#e3e8ff', neg: '#1c2566', tag: '#3346ad', label: 'Weights (learned)' },
+  act: { base: '#5dc39d', dark: '#3d9f7c', pos: '#e2fbef', neg: '#0b3a2a', tag: '#17714f', label: 'Activations (per token)' },
+  agg: { base: '#ecb86a', dark: '#cf9038', pos: '#fff3da', neg: '#5f3305', tag: '#9a5a0b', label: 'Norm / Softmax' },
+  vision: { base: '#9d78df', dark: '#7a55c2', pos: '#f1eaff', neg: '#2b0f5c', tag: '#6337b3', label: 'Vision input' },
+  adapter: { base: '#e36ea3', dark: '#c24a84', pos: '#ffe6f2', neg: '#540b30', tag: '#a22e66', label: 'Projector' },
+  io: { base: '#a3b0c2', dark: '#748297', pos: '#f8fafc', neg: '#1e293b', tag: '#334155', label: 'Tokens / IO' },
 }
 
-/**
- * Tracks all GPU resources allocated for a 3D scene build so unmount or rebuild
- * disposes geometries, ShaderMaterials, standard materials, and textures cleanly.
- */
+export const STUDIO_BG = '#f5f7fb'
+
+/** Tracks every GPU resource of one scene build so a rebuild / unmount disposes cleanly. */
 export class ResourceRegistry {
   private geometries = new Set<THREE.BufferGeometry>()
   private materials = new Set<THREE.Material>()
@@ -138,2670 +64,2502 @@ export class ResourceRegistry {
   }
 }
 
-export interface TokenDisplayItem {
-  index: number
+/* ------------------------------------------------------------------------------------------------
+ * Layout data model
+ * ---------------------------------------------------------------------------------------------- */
+
+export type BlockRender = 'tensor' | 'tokens' | 'image' | 'predictions'
+
+/** Mask codes understood by the tensor shader. */
+export const MASK = { none: 0, causal: 1, sliding: 2, windowed: 3, prefix: 4, cross: 5 } as const
+
+export interface AtlasBlock {
+  id: string
+  name: string
+  desc: string
+  role: AtlasRole
+  render: BlockRender
+  /** Center in world units. */
+  x: number
+  y: number
+  z: number
+  dx: number
+  dy: number
+  dz: number
+  /** True cell counts along x / y / z. */
+  cx: number
+  cy: number
+  cz: number
+  dimX?: string
+  dimY?: string
+  shape: string
+  /** Which axis enumerates tokens (columns = 'x', rows = 'y'). */
+  tokenAxis?: 'x' | 'y'
+  mask?: number
+  maskParam?: number
+  stream: 'text' | 'vision' | 'proj'
+  layer?: number
+  stages: string[]
+  label?: { text: string; size: number } | null
+  seed: number
+  condensed?: boolean
+  /** Payload for special renders. */
+  tokens?: Array<{ text: string; tokenId: number }>
+  predictions?: FlowPrediction[]
+  gridRows?: number
+  gridCols?: number
+  ghost?: boolean
+  /** For the token tile row: how many sequence columns each tile covers. */
+  tileSpans?: number[]
+}
+
+export type FlowKind = 'matmul' | 'map' | 'add' | 'attn' | 'context' | 'lookup' | 'focus'
+
+export interface FlowPair {
+  dst: string
+  /** Activation-like operand (band follows the current token). */
+  a?: string
+  /** Weight / second operand (band follows the current output feature or key). */
+  b?: string
+}
+
+export interface AtlasFlow {
+  kind: FlowKind
+  pairs: FlowPair[]
+  focus: string[]
+}
+
+export interface AtlasArrow {
+  id: string
+  from: [number, number]
+  to: [number, number]
+  z: number
+  color: string
+  width: number
+  stages: string[]
+}
+
+export interface AtlasText {
+  id: string
   text: string
-  tokenId: number
-}
-
-export interface VisionGridDisplay {
-  rows: number
-  cols: number
-  patchSize: number
-  numPatches: number
-  hasCls: boolean
-  numRegisters: number
-  spatialMergeSize: number
-}
-
-export interface AttentionMatrixDisplay {
+  x: number
+  y: number
+  z: number
   size: number
-  mask: 'causal' | 'bidirectional' | 'windowed' | 'sliding_window' | 'prefix_bidirectional' | 'cross_attention'
-  weights: number[][]
-  rowLabels?: string[]
-  colLabels?: string[]
+  color: string
+  weight: number
+  align: 'left' | 'center' | 'right'
+  stages?: string[]
+  pill?: string | null
 }
 
-export interface SoftmaxTerrainMetadata {
-  nodeId: string
-  gridSize: number
-  plateW: number
-  plateD: number
-  cellW: number
-  cellD: number
-  baseY: number
-  maxBarH: number
-  maskMode: MaskMode | AttentionMatrixDisplay['mask']
-  headDim: number
-  slidingWindow: number | null
-  matrix: AttentionMatrixDisplay | undefined
-  rowLabels: string[]
-  colLabels: string[]
-  cellWeights: number[][]
+export interface AtlasStream {
+  id: string
+  x: number
+  top: number
+  bottom: number
+  w: number
+  z: number
+  stages: string[]
 }
 
-export interface MoeRoutingDisplay {
-  numExperts: number
-  expertsPerTok: number
-  activeExperts: number[]
-  gateWeights: number[]
+export interface AtlasSection {
+  id: string
+  title: string
+  subtitle: string
+  x: number
+  top: number
+  bottom: number
+  z: number
+  color: string
 }
 
-export interface PredictionDisplay {
-  label: string
-  prob: number
+export interface AtlasLayout {
+  /** Label / token id for every text-sequence column (image tokens included for VLMs). */
+  columnLabels: string[]
+  columnTokenIds: number[]
+  sections: AtlasSection[]
+  blocks: AtlasBlock[]
+  blockById: Map<string, AtlasBlock>
+  flows: Map<string, AtlasFlow>
+  arrows: AtlasArrow[]
+  texts: AtlasText[]
+  streams: AtlasStream[]
+  bounds: THREE.Box3
+  /** Blocks framed by the default "overview" camera (embedding + first opened layer). */
+  heroIds: string[]
 }
 
-export interface SceneModelAnimHandle {
-  nodeId: string
-  kind: string
-  stream?: 'vision' | 'cross' | 'text'
-  group: THREE.Group
-  interactiveMeshes: THREE.Object3D[]
-  highlightMaterials: THREE.MeshStandardMaterial[]
-  shaderMaterials?: THREE.ShaderMaterial[]
-  dimmableMaterials?: Array<{ mat: THREE.Material; baseOpacity: number }>
-  callipersGroup?: THREE.Group
-  update?: (
-    elapsed: number,
-    speed: number,
-    isActiveStage: boolean,
-    animationKind?: FlowAnimationKind,
-  ) => void
-  updateSoftmax?: (matrix: AttentionMatrixDisplay | undefined, pulseRow: number) => void
-  updateMoe?: (routing: MoeRoutingDisplay | undefined) => void
-  updatePredictions?: (preds: PredictionDisplay[] | undefined) => void
-  updateEmbedRows?: (tokens: TokenDisplayItem[]) => void
-  updateTokens?: (tokens: TokenDisplayItem[]) => void
-  updateVisionGrid?: (grid: VisionGridDisplay) => void
-  setHoverCell?: (row: number, col: number) => void
-  clearHoverCell?: () => void
+export interface AtlasOptions {
+  tokens: Array<{ text: string; tokenId: number }>
+  grid: VisionPatchGrid | null
+  preset: DetailPreset
+  selectedLayer: number
+  selectedVisionLayer: number
+  routing?: FlowMoeRouting
+  predictions?: FlowPrediction[]
+  visionPredictions?: FlowPrediction[]
 }
 
-function makeCanvas(w: number, h: number): HTMLCanvasElement | null {
-  if (typeof document === 'undefined') return null
-  const canvas = document.createElement('canvas')
-  canvas.width = w
-  canvas.height = h
-  return canvas
+/* ------------------------------------------------------------------------------------------------
+ * Dimension compression (world units)
+ * ---------------------------------------------------------------------------------------------- */
+
+const TOKEN_CELL = 1.3
+const SHEET = 0.9
+const GAP_X = 3.4
+const GAP_Y = 3.8
+
+export function seqLen(T: number): number {
+  const t = Math.max(1, T)
+  return (t <= 12 ? t : 12 + 5 * Math.log2(t / 12)) * TOKEN_CELL
 }
 
-/**
- * Maps a real model dimension (e.g. 64, 1024, 151936) into crisp shader grid cell counts
- * so small dimensions show exact sub-cells while large dims trigger 16- and 256-cell dividers.
- */
-export function mapDimToShaderCells(dim: number | null | undefined, minCells = 16, maxCells = 512): number {
-  if (typeof dim !== 'number' || !Number.isFinite(dim) || dim <= 0) return 64
-  if (dim <= 32) return Math.max(8, Math.round(dim))
-  if (dim <= 256) return Math.max(minCells, Math.round(dim))
-  const t = Math.min(1, Math.max(0, (Math.log2(dim) - 8) / (18 - 8)))
-  return Math.round(256 + t * (maxCells - 256))
+export function featLen(d: number): number {
+  if (!(d > 0)) return 2
+  if (d <= 4096) return Math.max(1.6, 0.87 * Math.sqrt(d))
+  return 55.7 + 6 * Math.log2(d / 4096)
 }
 
-const TENSOR_VERTEX_SHADER = /* glsl */ `
-precision highp float;
+export function fmtNum(n: number): string {
+  return Number.isFinite(n) ? Math.round(n).toLocaleString('en-US') : String(n)
+}
 
+/* ------------------------------------------------------------------------------------------------
+ * Builder
+ * ---------------------------------------------------------------------------------------------- */
+
+interface BlockArgs {
+  id: string
+  name: string
+  desc: string
+  role: AtlasRole
+  render?: BlockRender
+  w: number
+  h: number
+  d?: number
+  left?: number
+  right?: number
+  xc?: number
+  top: number
+  z?: number
+  cells: [number, number, number]
+  dimX?: string
+  dimY?: string
+  shape: string
+  tokenAxis?: 'x' | 'y'
+  mask?: number
+  maskParam?: number
+  stream: 'text' | 'vision' | 'proj'
+  layer?: number
+  label?: string | null
+  labelSize?: number
+  condensed?: boolean
+  tokens?: Array<{ text: string; tokenId: number }>
+  predictions?: FlowPrediction[]
+  gridRows?: number
+  gridCols?: number
+  ghost?: boolean
+  tileSpans?: number[]
+}
+
+class AtlasBuilder {
+  blocks: AtlasBlock[] = []
+  blockById = new Map<string, AtlasBlock>()
+  flows = new Map<string, AtlasFlow>()
+  arrows: AtlasArrow[] = []
+  texts: AtlasText[] = []
+  streams: AtlasStream[] = []
+  sectionDefs: Array<{ id: string; title: string; subtitle: string; ids: string[]; color: string }> = []
+  private seed = 1
+
+  section(id: string, title: string, subtitle: string, ids: string[], color = '#334155'): void {
+    if (ids.length) this.sectionDefs.push({ id, title, subtitle, ids, color })
+  }
+
+  mk(a: BlockArgs): AtlasBlock {
+    const d = a.d ?? SHEET
+    let x: number
+    if (a.xc != null) x = a.xc
+    else if (a.left != null) x = a.left + a.w / 2
+    else if (a.right != null) x = a.right - a.w / 2
+    else x = 0
+    const blk: AtlasBlock = {
+      id: a.id,
+      name: a.name,
+      desc: a.desc,
+      role: a.role,
+      render: a.render ?? 'tensor',
+      x,
+      y: a.top - a.h / 2,
+      z: a.z ?? 0,
+      dx: a.w,
+      dy: a.h,
+      dz: d,
+      cx: Math.max(1, Math.round(a.cells[0])),
+      cy: Math.max(1, Math.round(a.cells[1])),
+      cz: Math.max(1, Math.round(a.cells[2])),
+      dimX: a.dimX,
+      dimY: a.dimY,
+      shape: a.shape,
+      tokenAxis: a.tokenAxis,
+      mask: a.mask,
+      maskParam: a.maskParam,
+      stream: a.stream,
+      layer: a.layer,
+      stages: [],
+      label: a.label === null ? null : { text: a.label ?? a.name, size: a.labelSize ?? labelSizeFor(a.w, a.h) },
+      seed: (this.seed += 1.37),
+      condensed: a.condensed,
+      tokens: a.tokens,
+      predictions: a.predictions,
+      gridRows: a.gridRows,
+      gridCols: a.gridCols,
+      ghost: a.ghost,
+      tileSpans: a.tileSpans,
+    }
+    this.blocks.push(blk)
+    this.blockById.set(blk.id, blk)
+    return blk
+  }
+
+  flow(stage: string, kind: FlowKind, pairs: FlowPair[], extraFocus: string[] = []): void {
+    const ids = new Set<string>(extraFocus)
+    for (const p of pairs) {
+      ids.add(p.dst)
+      if (p.a) ids.add(p.a)
+      if (p.b) ids.add(p.b)
+    }
+    const existing = this.flows.get(stage)
+    if (existing) {
+      existing.pairs.push(...pairs)
+      for (const id of ids) if (!existing.focus.includes(id)) existing.focus.push(id)
+      if (existing.kind === 'focus' && kind !== 'focus') existing.kind = kind
+      return
+    }
+    this.flows.set(stage, { kind, pairs: [...pairs], focus: [...ids] })
+  }
+
+  arrow(id: string, from: [number, number], to: [number, number], color: string, stages: string[], width = 1.1, z = 0.6): void {
+    this.arrows.push({ id, from, to, z, color, width, stages })
+  }
+
+  text(t: Omit<AtlasText, 'weight' | 'align' | 'color'> & Partial<Pick<AtlasText, 'weight' | 'align' | 'color'>>): void {
+    this.texts.push({ weight: 600, align: 'left', color: '#334155', ...t })
+  }
+
+  stream(id: string, top: number, bottom: number, w: number, stages: string[], x = 0): void {
+    if (top - bottom < 0.4) return
+    this.streams.push({ id, x, top, bottom, w, z: -0.15, stages })
+  }
+}
+
+function labelSizeFor(w: number, h: number): number {
+  return Math.max(0.62, Math.min(1.35, Math.min(w, h) * 0.13 + 0.5))
+}
+
+const ACT_COLOR = '#2f9e78'
+const WEIGHT_COLOR = '#5568d6'
+const AGG_COLOR = '#d0912f'
+
+/* ------------------------------------------------------------------------------------------------
+ * Layer configs
+ * ---------------------------------------------------------------------------------------------- */
+
+interface LayerCfg {
+  stream: 'text' | 'vision'
+  prefix: string
+  sk: (name: string) => string
+  T: number
+  H: number
+  nh: number
+  nkv: number
+  dh: number
+  I: number
+  gated: boolean
+  actName: string
+  normName: string
+  isRms: boolean
+  moe: { E: number; k: number; shared: number; I: number; routing?: FlowMoeRouting } | null
+  mask: number
+  maskParam: number
+  qkNorm: boolean
+  rope: 'rope' | 'rope_2d' | 'mrope' | 'none'
+  headsShown: number
+  hasAttention: boolean
+  mla: boolean
+}
+
+function textStageKey(name: string): string {
+  return name
+}
+
+function visionStageKey(name: string): string {
+  const map: Record<string, string> = {
+    norm_1: 'vision_norm_1',
+    attention: 'vision_attention',
+    qkv_proj: 'vision_qkv_proj',
+    qk_norm: 'vision_qk_norm',
+    rope: 'vision_rope_2d',
+    attn_scores_softmax: 'vision_attn_scores_softmax',
+    attn_context: 'vision_attn_context',
+    o_proj: 'vision_o_proj',
+    post_attn_norm: 'vision_layerscale_1',
+    residual_1: 'vision_residual_1',
+    norm_2: 'vision_norm_2',
+    ffn_or_moe: 'vision_mlp',
+    ffn_gate_up: 'vision_ffn_gate_up',
+    ffn_fc1: 'vision_ffn_fc1',
+    ffn_activation: 'vision_ffn_fc1',
+    ffn_down: 'vision_ffn_down',
+    ffn_fc2: 'vision_ffn_fc2',
+    post_ffn_norm: 'vision_layerscale_2',
+    residual_2: 'vision_residual_2',
+  }
+  return map[name] ?? `vision_${name}`
+}
+
+function textLayerCfg(spec: ArchSpec, T: number, layer: number, opts: AtlasOptions, prefixLen = 0): LayerCfg {
+  const attn = spec.attention ?? null
+  const H = spec.hidden_size
+  const nh = Math.max(1, attn?.num_heads ?? 1)
+  const nkv = Math.max(1, Math.min(nh, attn?.num_kv_heads ?? nh))
+  let dh = attn?.head_dim ?? Math.max(1, Math.floor(H / nh))
+  const mla = attn?.kind === 'MLA' && Boolean(attn.mla)
+  if (mla && attn?.mla) dh = attn.mla.qk_nope_head_dim + attn.mla.qk_rope_head_dim
+  const isMoe = Boolean(spec.moe) && isLayerMoe(spec, layer)
+  const act = (spec.activation || 'silu').toLowerCase()
+  const gated = spec.is_gated_mlp ?? (act.includes('silu') || act.includes('swiglu') || act.includes('geglu') || act.includes('gelu_pytorch_tanh'))
+  let mask: number = MASK.causal
+  let maskParam = 0
+  if (spec.modality === 'vlm' && spec.fusion?.image_token_bidirectional) {
+    mask = MASK.prefix
+    maskParam = Math.max(1, prefixLen || Math.floor(T / 2))
+  } else if (attn?.sliding_window) {
+    const lt = spec.layer_types?.[layer]
+    if (!lt || lt === 'sliding_attention') {
+      mask = MASK.sliding
+      maskParam = attn.sliding_window
+    }
+  }
+  return {
+    stream: 'text',
+    prefix: 't',
+    sk: textStageKey,
+    T,
+    H,
+    nh,
+    nkv,
+    dh,
+    I: spec.intermediate_size || H * 4,
+    gated,
+    actName: act.includes('gelu') ? 'GELU' : 'SiLU',
+    normName: spec.norm_type === 'layernorm' ? 'LayerNorm' : 'RMSNorm',
+    isRms: spec.norm_type !== 'layernorm',
+    moe:
+      isMoe && spec.moe
+        ? {
+            E: spec.moe.num_experts,
+            k: spec.moe.experts_per_tok,
+            shared: spec.moe.shared_experts,
+            I: spec.moe.moe_intermediate_size || spec.intermediate_size,
+            routing: opts.routing,
+          }
+        : null,
+    mask,
+    maskParam,
+    qkNorm: Boolean(attn?.qk_norm),
+    rope: spec.positional === 'rope' ? (spec.fusion?.mrope_section ? 'mrope' : 'rope') : 'none',
+    headsShown: Math.min(nh, opts.preset >= 3 ? 4 : 3),
+    hasAttention: Boolean(attn) && nh > 0,
+    mla,
+  }
+}
+
+function visionLayerCfg(spec: ArchSpec, T: number, opts: AtlasOptions): LayerCfg | null {
+  const v = spec.vision
+  if (!v) return null
+  const nh = Math.max(1, v.attention?.num_heads ?? 1)
+  const nkv = Math.max(1, Math.min(nh, v.attention?.num_kv_heads ?? nh))
+  const H = v.hidden_size
+  const fullLayers = v.attention?.fullatt_block_indexes ?? []
+  const windowed = v.attention?.attention_mode === 'windowed_plus_full' && !fullLayers.includes(opts.selectedVisionLayer)
+  const act = (v.activation || 'gelu').toLowerCase()
+  const ws = v.attention?.window_size ?? 0
+  const ps = v.patch_size ?? 0
+  const windowTokens = ws > 0 && ps > 0 ? Math.round((ws / ps) ** 2) : 0
+  return {
+    stream: 'vision',
+    prefix: 'v',
+    sk: visionStageKey,
+    T,
+    H,
+    nh,
+    nkv,
+    dh: v.attention?.head_dim ?? Math.max(1, Math.floor(H / nh)),
+    I: v.intermediate_size || H * 4,
+    gated: v.mlp_type === 'swiglu',
+    actName: act.includes('silu') ? 'SiLU' : act.includes('quick') ? 'QuickGELU' : 'GELU',
+    normName: v.norm_type === 'rmsnorm' ? 'RMSNorm' : 'LayerNorm',
+    isRms: v.norm_type === 'rmsnorm',
+    moe: null,
+    mask: windowed && windowTokens > 0 ? MASK.windowed : MASK.none,
+    maskParam: windowed ? windowTokens : 0,
+    qkNorm: Boolean(v.attention?.qk_norm),
+    rope: v.positional === 'rope_2d' ? 'rope_2d' : 'none',
+    headsShown: Math.min(nh, opts.preset >= 3 ? 4 : 3),
+    hasAttention: true,
+    mla: false,
+  }
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Column pieces
+ * ---------------------------------------------------------------------------------------------- */
+
+interface ColumnState {
+  b: AtlasBuilder
+  WT: number
+  tokenLabels: string[]
+  stream: 'text' | 'vision'
+}
+
+function sectionHeader(b: AtlasBuilder, id: string, title: string, subtitle: string | null, x: number, y: number, stages: string[]): void {
+  b.text({ id: `${id}_h`, text: title, x, y, z: 0.5, size: 1.9, weight: 750, color: '#1e293b', stages })
+  if (subtitle) {
+    b.text({ id: `${id}_s`, text: subtitle, x, y: y - 2.0, z: 0.5, size: 1.05, weight: 500, color: '#64748b', stages })
+  }
+}
+
+function buildDetailedLayer(
+  st: ColumnState,
+  cfg: LayerCfg,
+  layer: number,
+  numLayers: number,
+  top: number,
+  residIn: AtlasBlock,
+): { bottom: number; residOut: AtlasBlock } {
+  const { b, WT } = st
+  const { T, H, sk, stream, prefix } = cfg
+  const p = `${prefix}L${layer}_`
+  const fH = featLen(H)
+  const fDh = featLen(cfg.dh)
+  const fI = featLen(cfg.I)
+  const lnR = -WT / 2 - GAP_X
+  const lnL = lnR - WT
+  const lnC = (lnR + lnL) / 2
+  const vecR = lnL - GAP_X
+  const vecL = vecR - WT
+  const wR = vecL - GAP_X
+  const headerX = WT / 2 + 4
+  const tokenDim = `T = ${T}`
+  const chanDim = `C = ${fmtNum(H)}`
+
+  const layerWord = stream === 'vision' ? 'Vision layer' : 'Layer'
+  sectionHeader(
+    b,
+    `${p}hdr`,
+    `${layerWord} ${layer} of ${numLayers}  (opened)`,
+    `${cfg.normName} -> ${cfg.hasAttention ? `self-attention, ${cfg.nh} heads` : 'token mixer'} -> ${cfg.moe ? `MoE ${cfg.moe.k}/${cfg.moe.E} experts` : cfg.gated ? `${cfg.actName} gated MLP` : `${cfg.actName} MLP`}`,
+    headerX,
+    top + 0.4,
+    [sk('attention'), sk('norm_1')],
+  )
+
+  let y = top - 3.2
+  // ---- Norm 1
+  const agg1 = b.mk({
+    id: `${p}ln1_agg`,
+    name: cfg.isRms ? 'RMS' : 'mean, std',
+    desc: cfg.isRms
+      ? 'Root-mean-square of each token vector, used to rescale it to unit size.'
+      : 'Mean and standard deviation of each token vector.',
+    role: 'agg',
+    xc: lnC,
+    w: WT,
+    top: y,
+    h: cfg.isRms ? 0.9 : 1.7,
+    cells: [T, cfg.isRms ? 1 : 2, 1],
+    shape: `[${T}, ${cfg.isRms ? 1 : 2}]`,
+    dimX: tokenDim,
+    stream,
+    layer,
+    labelSize: 0.62,
+  })
+  y -= agg1.dy + 1.6
+  const ln1 = b.mk({
+    id: `${p}ln1`,
+    name: `${cfg.normName} 1`,
+    desc: `Each token column is normalized (divided by its ${cfg.isRms ? 'RMS' : 'std after subtracting the mean'}) and scaled by a learned gain vector, so attention sees well-conditioned inputs.`,
+    role: 'act',
+    xc: lnC,
+    w: WT,
+    top: y,
+    h: fH,
+    cells: [T, H, 1],
+    shape: `[${T}, ${fmtNum(H)}]`,
+    dimX: tokenDim,
+    dimY: chanDim,
+    tokenAxis: 'x',
+    stream,
+    layer,
+  })
+  b.flow(sk('norm_1'), 'map', [{ dst: agg1.id, a: residIn.id }, { dst: ln1.id, a: residIn.id, b: agg1.id }])
+  b.arrow(`${p}a_res_ln1`, [-WT * 0.22, ln1.y + fH * 0.25], [lnR + 0.3, ln1.y + fH * 0.25], ACT_COLOR, [sk('norm_1')])
+
+  let bandBottom = ln1.y - ln1.dy / 2
+  const vouts: AtlasBlock[] = []
+
+  if (cfg.hasAttention) {
+    const yA = y
+    const hs = cfg.headsShown
+    const groupSize = Math.max(1, Math.round(cfg.nh / cfg.nkv))
+    for (let h = hs - 1; h >= 0; h--) {
+      const ox = 0
+      const oz = -h * 4.2
+      const oy = 0
+      const hp = `${p}h${h}_`
+      const group = Math.floor(h / groupSize)
+      const ownsKv = cfg.nkv === cfg.nh || h % groupSize === 0
+      const stagesQkv = [sk('qkv_proj'), sk('attention')]
+      const mkW = (key: string, name: string, row: number) =>
+        b.mk({
+          id: `${hp}w${key}`,
+          name,
+          desc: `Learned projection that turns each ${fmtNum(H)}-dim token vector into a ${cfg.dh}-dim ${key.toUpperCase()} vector for head ${h}.`,
+          role: 'weight',
+          right: wR + ox,
+          w: fH,
+          top: yA + oy - row * (fDh + 1.5),
+          h: fDh,
+          z: oz,
+          cells: [H, cfg.dh, 1],
+          shape: `[${fmtNum(H)}, ${cfg.dh}]`,
+          dimX: chanDim,
+          dimY: `d_head = ${cfg.dh}`,
+          stream,
+          layer,
+          label: h === 0 ? name : null,
+        })
+      const mkV = (key: string, name: string, row: number, extra: string) =>
+        b.mk({
+          id: `${hp}${key}`,
+          name,
+          desc: `${name} for head ${h}: one ${cfg.dh}-dim vector per token. ${extra}`,
+          role: 'act',
+          right: vecR + ox,
+          w: WT,
+          top: yA + oy - row * (fDh + 1.5),
+          h: fDh,
+          z: oz,
+          cells: [T, cfg.dh, 1],
+          shape: `[${T}, ${cfg.dh}]`,
+          dimX: tokenDim,
+          dimY: `d = ${cfg.dh}`,
+          tokenAxis: 'x',
+          stream,
+          layer,
+          label: h === 0 ? name : null,
+        })
+      const wq = mkW('q', 'W_Q', 0)
+      const q = mkV('q', 'Q', 0, 'Queries ask "what am I looking for?"')
+      const k = mkV('k', ownsKv ? 'K' : `K (shared, group ${group})`, 1, 'Keys advertise "what do I contain?"')
+      const v = mkV('v', ownsKv ? 'V' : `V (shared, group ${group})`, 2, 'Values carry the content that gets mixed.')
+      const pairs: FlowPair[] = [{ dst: q.id, a: ln1.id, b: wq.id }]
+      if (ownsKv) {
+        const wk = mkW('k', 'W_K', 1)
+        const wv = mkW('v', 'W_V', 2)
+        pairs.push({ dst: k.id, a: ln1.id, b: wk.id }, { dst: v.id, a: ln1.id, b: wv.id })
+      } else {
+        k.ghost = true
+        v.ghost = true
+        b.flow(sk('qkv_proj'), 'focus', [], [k.id, v.id])
+      }
+      b.flow(sk('qkv_proj'), 'matmul', pairs)
+      if (cfg.qkNorm) b.flow(sk('qk_norm'), 'map', [{ dst: q.id, a: q.id }, { dst: k.id, a: k.id }])
+      if (cfg.rope !== 'none') b.flow(sk('rope'), 'map', [{ dst: q.id, a: q.id }, { dst: k.id, a: k.id }])
+      if (cfg.mla) b.flow(sk('mla_latent_proj'), 'matmul', [{ dst: q.id, a: ln1.id, b: wq.id }])
+      if (cfg.mla) b.flow(sk('mla_up_proj'), 'map', [{ dst: k.id, a: k.id }, { dst: v.id, a: v.id }])
+
+      const yAtt = yA - 3 * (fDh + 1.5) - GAP_Y + 1.5
+      const scores = b.mk({
+        id: `${hp}scores`,
+        name: 'Q.K^T scores',
+        desc: `Head ${h}: every query token (row) is dot-producted with every key token (column), then divided by sqrt(${cfg.dh}). ${maskSentence(cfg.mask)}`,
+        role: 'act',
+        right: vecR + ox,
+        w: WT,
+        top: yAtt + oy,
+        h: WT,
+        z: oz,
+        cells: [T, T, 1],
+        shape: `[${T}, ${T}]`,
+        dimX: 'keys',
+        dimY: 'queries',
+        tokenAxis: 'y',
+        mask: cfg.mask,
+        maskParam: cfg.maskParam,
+        stream,
+        layer,
+        label: h === 0 ? 'Q.K^T' : null,
+      })
+      const probs = b.mk({
+        id: `${hp}softmax`,
+        name: 'Softmax',
+        desc: `Head ${h}: each row is exponentiated and normalized to sum to 1, giving how much each query attends to each key. Masked cells become exactly 0.`,
+        role: 'agg',
+        right: wR + ox,
+        w: WT,
+        top: yAtt + oy,
+        h: WT,
+        z: oz,
+        cells: [T, T, 1],
+        shape: `[${T}, ${T}]`,
+        dimX: 'keys',
+        dimY: 'queries',
+        tokenAxis: 'y',
+        mask: cfg.mask,
+        maskParam: cfg.maskParam,
+        stream,
+        layer,
+        label: h === 0 ? 'Softmax' : null,
+      })
+      b.flow(sk('attn_scores_softmax'), 'attn', [{ dst: scores.id, a: q.id, b: k.id }, { dst: probs.id, a: scores.id }])
+      const yV = yAtt - WT - GAP_Y
+      const vout = b.mk({
+        id: `${hp}vout`,
+        name: 'Attn @ V',
+        desc: `Head ${h}: each token's output is the attention-weighted average of the V vectors of the tokens it may see.`,
+        role: 'act',
+        right: vecR + ox,
+        w: WT,
+        top: yV + oy,
+        h: fDh,
+        z: oz,
+        cells: [T, cfg.dh, 1],
+        shape: `[${T}, ${cfg.dh}]`,
+        dimX: tokenDim,
+        dimY: `d = ${cfg.dh}`,
+        tokenAxis: 'x',
+        stream,
+        layer,
+        label: h === 0 ? 'Attn @ V' : null,
+      })
+      vouts.push(vout)
+      if (h > 0) {
+        b.text({
+          id: `${hp}tag`,
+          text: `Head ${h}`,
+          x: vecR - WT + ox,
+          y: yA + oy + 1.4 + h * 1.35,
+          z: oz + 0.5,
+          size: 1.0,
+          weight: 750,
+          color: '#334155',
+          stages: [sk('attention'), sk('qkv_proj'), sk('attn_scores_softmax'), sk('attn_context')],
+        })
+      }
+      b.flow(sk('attn_context'), 'context', [{ dst: vout.id, a: probs.id, b: v.id }])
+      for (const id of [wq.id, q.id, k.id, v.id, scores.id, probs.id, vout.id]) b.flow(sk('attention'), 'focus', [], [id])
+      for (const id of [q.id]) b.flow(sk('qkv_proj'), 'focus', [], [id])
+      b.flow(stagesQkv[1], 'focus', [], [ln1.id])
+
+      if (h === 0) {
+        b.text({
+          id: `${hp}tag`,
+          text: `Head 0 of ${cfg.nh}`,
+          x: vecR - WT,
+          y: yA + 1.4,
+          z: oz + 0.5,
+          size: 1.05,
+          weight: 700,
+          color: '#334155',
+          stages: [sk('attention')],
+        })
+        b.arrow(`${p}a_ln_q`, [lnL - 0.2, yA - fDh / 2], [vecR + 0.4, yA - fDh / 2], ACT_COLOR, [sk('qkv_proj')], 0.9)
+        b.arrow(`${p}a_wq_q`, [wR + 0.2, yA - fDh / 2], [vecL - 0.4, yA - fDh / 2], WEIGHT_COLOR, [sk('qkv_proj')], 0.9)
+        b.arrow(`${p}a_v_att`, [vecR - WT / 2, yA - 3 * (fDh + 1.5) + 1.3], [vecR - WT / 2, yAtt + 0.4], ACT_COLOR, [sk('attn_scores_softmax')], 0.9)
+        b.arrow(`${p}a_att_sm`, [vecL - 0.2, yAtt - WT / 2], [wR + 0.4, yAtt - WT / 2], AGG_COLOR, [sk('attn_scores_softmax')], 0.9)
+        b.arrow(`${p}a_sm_out`, [wR - WT / 2, yAtt - WT - 0.2], [vecL - 0.3, yV - fDh / 2], AGG_COLOR, [sk('attn_context')], 0.9)
+      }
+      if (h === hs - 1 && hs < cfg.nh) {
+        b.text({
+          id: `${p}more_heads`,
+          text: `+ ${cfg.nh - hs} more heads not drawn`,
+          x: wR - fH + ox,
+          y: yA + oy + 1.6,
+          z: oz,
+          size: 0.95,
+          weight: 600,
+          color: '#64748b',
+          stages: [sk('attention')],
+        })
+      }
+      bandBottom = Math.min(bandBottom, yV - fDh)
+    }
+    if (cfg.nkv < cfg.nh) {
+      b.text({
+        id: `${p}gqa`,
+        text: `GQA: ${cfg.nh} query heads share ${cfg.nkv} K/V heads (${groupSize} per group)`,
+        x: wR - fH,
+        y: yA + 6.4,
+        z: 0.5,
+        size: 1.1,
+        weight: 650,
+        color: '#3346ad',
+        stages: [sk('qkv_proj'), sk('attention')],
+      })
+    }
+  } else {
+    const mixer = b.mk({
+      id: `${p}mixer`,
+      name: 'Token mixer',
+      desc: 'This layer mixes information across tokens without softmax attention (e.g. a state-space / recurrent block).',
+      role: 'weight',
+      right: vecR,
+      w: fH,
+      top: y,
+      h: fH,
+      cells: [H, H, 1],
+      shape: `[${fmtNum(H)}, ${fmtNum(H)}]`,
+      stream,
+      layer,
+    })
+    vouts.push(mixer)
+    b.flow(sk('attention'), 'focus', [], [mixer.id])
+    bandBottom = Math.min(bandBottom, mixer.y - mixer.dy / 2)
+  }
+
+  // ---- Output projection + residual 1
+  const yO = bandBottom - GAP_Y
+  const wo = b.mk({
+    id: `${p}wo`,
+    name: 'W_O',
+    desc: `Concatenates the ${cfg.nh} head outputs (${fmtNum(cfg.nh * cfg.dh)} numbers per token) and projects them back to the ${fmtNum(H)}-dim residual stream.`,
+    role: 'weight',
+    right: vecR,
+    w: featLen(cfg.nh * cfg.dh),
+    top: yO,
+    h: fH,
+    cells: [cfg.nh * cfg.dh, H, 1],
+    shape: `[${fmtNum(cfg.nh * cfg.dh)}, ${fmtNum(H)}]`,
+    dimX: `${cfg.nh} x ${cfg.dh}`,
+    dimY: chanDim,
+    stream,
+    layer,
+  })
+  const attnOut = b.mk({
+    id: `${p}attn_out`,
+    name: 'Attention output',
+    desc: 'What attention wants to add to each token: information gathered from the other tokens, in residual-stream coordinates.',
+    role: 'act',
+    xc: lnC,
+    w: WT,
+    top: yO,
+    h: fH,
+    cells: [T, H, 1],
+    shape: `[${T}, ${fmtNum(H)}]`,
+    dimX: tokenDim,
+    dimY: chanDim,
+    tokenAxis: 'x',
+    stream,
+    layer,
+  })
+  const res1 = b.mk({
+    id: `${p}res1`,
+    name: 'Residual + attention',
+    desc: 'The residual stream after adding the attention output: x = x + Attention(Norm(x)). Every layer reads from and writes to this stream.',
+    role: 'act',
+    xc: 0,
+    w: WT,
+    top: yO,
+    h: fH,
+    cells: [T, H, 1],
+    shape: `[${T}, ${fmtNum(H)}]`,
+    dimX: tokenDim,
+    dimY: chanDim,
+    tokenAxis: 'x',
+    stream,
+    layer,
+  })
+  b.flow(sk('o_proj'), 'matmul', [{ dst: attnOut.id, a: vouts[vouts.length - 1].id, b: wo.id }], vouts.map(vv => vv.id))
+  b.flow(sk('post_attn_norm'), 'map', [{ dst: attnOut.id, a: attnOut.id }])
+  b.flow(sk('residual_1'), 'add', [{ dst: res1.id, a: residIn.id, b: attnOut.id }])
+  b.flow(sk('attention'), 'focus', [], [wo.id, attnOut.id])
+  b.arrow(`${p}a_wo`, [vecR + 0.2, yO - fH / 2], [lnL - 0.4, yO - fH / 2], WEIGHT_COLOR, [sk('o_proj')])
+  b.arrow(`${p}a_ao_res`, [lnR + 0.2, yO - fH / 2], [-WT / 2 - 0.4, yO - fH / 2], ACT_COLOR, [sk('residual_1')])
+  if (vouts.length) {
+    const v0 = vouts[vouts.length - 1]
+    b.arrow(`${p}a_vout_wo`, [v0.x, v0.y - v0.dy / 2 - 0.2], [v0.x, yO + 0.5], ACT_COLOR, [sk('o_proj')], 0.9)
+  }
+  b.stream(`${p}s1`, residIn.y - residIn.dy / 2, yO, WT * 0.38, [sk('residual_1')])
+  b.text({ id: `${p}plus1`, text: '+', x: 0, y: yO + 1.6, z: 0.6, size: 2.2, weight: 800, color: '#17714f', align: 'center', stages: [sk('residual_1')] })
+
+  // ---- Norm 2
+  let y2 = yO - fH - GAP_Y
+  const agg2 = b.mk({
+    id: `${p}ln2_agg`,
+    name: cfg.isRms ? 'RMS' : 'mean, std',
+    desc: 'Per-token normalization statistics for the MLP branch.',
+    role: 'agg',
+    xc: lnC,
+    w: WT,
+    top: y2,
+    h: cfg.isRms ? 0.9 : 1.7,
+    cells: [T, cfg.isRms ? 1 : 2, 1],
+    shape: `[${T}, ${cfg.isRms ? 1 : 2}]`,
+    stream,
+    layer,
+    labelSize: 0.62,
+  })
+  y2 -= agg2.dy + 1.6
+  const ln2 = b.mk({
+    id: `${p}ln2`,
+    name: `${cfg.normName} 2`,
+    desc: 'Normalized copy of the residual stream that feeds the MLP.',
+    role: 'act',
+    xc: lnC,
+    w: WT,
+    top: y2,
+    h: fH,
+    cells: [T, H, 1],
+    shape: `[${T}, ${fmtNum(H)}]`,
+    dimX: tokenDim,
+    dimY: chanDim,
+    tokenAxis: 'x',
+    stream,
+    layer,
+  })
+  b.flow(sk('norm_2'), 'map', [{ dst: agg2.id, a: res1.id }, { dst: ln2.id, a: res1.id, b: agg2.id }])
+  b.arrow(`${p}a_res_ln2`, [-WT * 0.22, ln2.y + fH * 0.25], [lnR + 0.3, ln2.y + fH * 0.25], ACT_COLOR, [sk('norm_2')])
+
+  const mlpR = lnL - GAP_X
+  const mlpStages = [sk('ffn_or_moe')]
+  let mlpOut: AtlasBlock
+  let downTop: number
+  sectionHeader(
+    b,
+    `${p}mlp_hdr`,
+    cfg.moe ? `Mixture of Experts (${cfg.moe.k} of ${cfg.moe.E} experts per token)` : cfg.gated ? `Gated MLP (${cfg.actName})` : `MLP (${cfg.actName})`,
+    cfg.moe
+      ? `router picks experts per token; expert width ${fmtNum(cfg.moe.I)}`
+      : `${fmtNum(H)} -> ${fmtNum(cfg.I)} -> ${fmtNum(H)}, applied to every token independently`,
+    headerX,
+    y2 + 0.6,
+    mlpStages,
+  )
+
+  if (cfg.moe) {
+    const E = cfg.moe.E
+    const fE = featLen(E)
+    const router = b.mk({
+      id: `${p}router`,
+      name: 'Router W_r',
+      desc: `Scores all ${E} experts for each token. Only the top ${cfg.moe.k} are used.`,
+      role: 'weight',
+      right: mlpR,
+      w: Math.max(4, fE),
+      top: y2,
+      h: fH,
+      cells: [E, H, 1],
+      shape: `[${E}, ${fmtNum(H)}]`,
+      dimX: `E = ${E}`,
+      dimY: chanDim,
+      stream,
+      layer,
+    })
+    const logits = b.mk({
+      id: `${p}router_logits`,
+      name: 'Expert scores',
+      desc: `Router softmax over ${E} experts for each token; the ${cfg.moe.k} highest win.`,
+      role: 'agg',
+      right: mlpR,
+      w: Math.max(4, fE),
+      top: y2 - fH - GAP_Y,
+      h: WT,
+      cells: [E, T, 1],
+      shape: `[${E}, ${T}]`,
+      dimX: `E = ${E}`,
+      dimY: tokenDim,
+      tokenAxis: 'y',
+      stream,
+      layer,
+    })
+    b.flow(sk('moe_router'), 'matmul', [{ dst: logits.id, a: ln2.id, b: router.id }])
+    const active = new Set<number>((cfg.moe.routing?.activeExperts ?? []).slice(0, cfg.moe.k))
+    if (active.size === 0) for (let i = 0; i < cfg.moe.k; i++) active.add(i)
+    const shown: number[] = [...active].sort((a, c) => a - c)
+    for (let e = 0; shown.length < Math.min(E, 6) && e < E; e++) if (!active.has(e)) shown.push(e)
+    shown.sort((a, c) => a - c)
+    const fIm = featLen(cfg.moe.I)
+    const expTop = y2
+    const expR = router.x - router.dx / 2 - GAP_X
+    const expertIds: string[] = []
+    shown.forEach((e, i) => {
+      const ox = -i * 2.2
+      const oz = -i * 3.4
+      const on = active.has(e)
+      const ex = b.mk({
+        id: `${p}expert${e}`,
+        name: `Expert ${e}${on ? ' (active)' : ''}`,
+        desc: on
+          ? `Expert ${e} was selected by the router for this token; it is a full ${cfg.gated ? 'gated ' : ''}MLP of width ${fmtNum(cfg.moe!.I)}.`
+          : `Expert ${e} is idle for this token (not in the top ${cfg.moe!.k}). Its weights still exist but are skipped.`,
+        role: 'weight',
+        right: expR + ox,
+        w: fIm,
+        top: expTop,
+        h: fH,
+        z: oz,
+        cells: [cfg.moe!.I, H, cfg.gated ? 3 : 2],
+        shape: `[${fmtNum(cfg.moe!.I)}, ${fmtNum(H)}] x ${cfg.gated ? 3 : 2}`,
+        dimX: `I = ${fmtNum(cfg.moe!.I)}`,
+        dimY: chanDim,
+        stream,
+        layer,
+        ghost: !on,
+      })
+      expertIds.push(ex.id)
+    })
+    if (cfg.moe.shared > 0) {
+      const sh = b.mk({
+        id: `${p}shared_expert`,
+        name: `Shared expert${cfg.moe.shared > 1 ? `s x${cfg.moe.shared}` : ''}`,
+        desc: 'Always-on expert that every token passes through in addition to the routed experts.',
+        role: 'weight',
+        right: mlpR,
+        w: fIm,
+        top: logits.y - logits.dy / 2 - GAP_Y,
+        h: fH * 0.6,
+        cells: [cfg.moe.I, H, 1],
+        shape: `[${fmtNum(cfg.moe.I)}, ${fmtNum(H)}]`,
+        stream,
+        layer,
+      })
+      expertIds.push(sh.id)
+    }
+    if (E > shown.length) {
+      b.text({
+        id: `${p}more_exp`,
+        text: `${E - shown.length} more experts idle (not drawn)`,
+        x: expR - fIm,
+        y: expTop + 1.6,
+        z: 0.4,
+        size: 0.95,
+        weight: 600,
+        color: '#64748b',
+        stages: mlpStages,
+      })
+    }
+    downTop = Math.min(logits.y - logits.dy / 2, ...expertIds.map(id => {
+      const bb = b.blockById.get(id)!
+      return bb.y - bb.dy / 2
+    })) - GAP_Y
+    mlpOut = b.mk({
+      id: `${p}mlp_out`,
+      name: 'MoE output',
+      desc: 'Gate-weighted sum of the selected experts\u2019 outputs for each token.',
+      role: 'act',
+      xc: lnC,
+      w: WT,
+      top: downTop,
+      h: fH,
+      cells: [T, H, 1],
+      shape: `[${T}, ${fmtNum(H)}]`,
+      dimX: tokenDim,
+      dimY: chanDim,
+      tokenAxis: 'x',
+      stream,
+      layer,
+    })
+    b.flow(sk('moe_experts'), 'map', [{ dst: mlpOut.id, a: ln2.id }], expertIds.filter(id => !b.blockById.get(id)?.ghost))
+    b.flow(sk('ffn_or_moe'), 'focus', [], [router.id, logits.id, ...expertIds, mlpOut.id])
+  } else {
+    const gate = b.mk({
+      id: `${p}w_up`,
+      name: cfg.gated ? 'W_gate' : 'W_fc1',
+      desc: cfg.gated
+        ? `Gate projection ${fmtNum(H)} -> ${fmtNum(cfg.I)}; its ${cfg.actName} output decides how much of each hidden feature passes.`
+        : `First MLP layer: expands each token from ${fmtNum(H)} to ${fmtNum(cfg.I)} features.`,
+      role: 'weight',
+      right: mlpR,
+      w: fI,
+      top: y2,
+      h: fH,
+      cells: [cfg.I, H, 1],
+      shape: `[${fmtNum(H)}, ${fmtNum(cfg.I)}]`,
+      dimX: `I = ${fmtNum(cfg.I)}`,
+      dimY: chanDim,
+      stream,
+      layer,
+    })
+    let up: AtlasBlock | null = null
+    if (cfg.gated) {
+      up = b.mk({
+        id: `${p}w_up2`,
+        name: 'W_up',
+        desc: `Up projection ${fmtNum(H)} -> ${fmtNum(cfg.I)}; multiplied element-wise with the gated branch.`,
+        role: 'weight',
+        right: mlpR - 2.0,
+        w: fI,
+        top: y2,
+        h: fH,
+        z: -3.4,
+        cells: [cfg.I, H, 1],
+        shape: `[${fmtNum(H)}, ${fmtNum(cfg.I)}]`,
+        dimX: `I = ${fmtNum(cfg.I)}`,
+        dimY: chanDim,
+        stream,
+        layer,
+      })
+    }
+    const yH = y2 - fH - GAP_Y
+    const hid = b.mk({
+      id: `${p}hid`,
+      name: cfg.gated ? 'gate(x)' : 'fc1(x)',
+      desc: 'Hidden activations: one wide vector per token (drawn transposed: tokens are rows).',
+      role: 'act',
+      right: mlpR,
+      w: fI,
+      top: yH,
+      h: WT,
+      cells: [cfg.I, T, 1],
+      shape: `[${T}, ${fmtNum(cfg.I)}]`,
+      dimX: `I = ${fmtNum(cfg.I)}`,
+      dimY: tokenDim,
+      tokenAxis: 'y',
+      stream,
+      layer,
+    })
+    let hidUp: AtlasBlock | null = null
+    if (up) {
+      hidUp = b.mk({
+        id: `${p}hid_up`,
+        name: 'up(x)',
+        desc: 'Up-projected hidden activations (the value branch of the gated MLP).',
+        role: 'act',
+        right: mlpR - 2.0,
+        w: fI,
+        top: yH,
+        h: WT,
+        z: -3.4,
+        cells: [cfg.I, T, 1],
+        shape: `[${T}, ${fmtNum(cfg.I)}]`,
+        tokenAxis: 'y',
+        stream,
+        layer,
+      })
+    }
+    const yAct = yH - WT - GAP_Y
+    const act = b.mk({
+      id: `${p}act`,
+      name: cfg.gated ? `${cfg.actName}(gate) * up` : `${cfg.actName}(fc1)`,
+      desc: cfg.gated
+        ? `The non-linearity: ${cfg.actName} squashes the gate branch, then it is multiplied element-wise with the up branch.`
+        : `The non-linearity: ${cfg.actName} is applied to every hidden value independently.`,
+      role: 'act',
+      right: mlpR,
+      w: fI,
+      top: yAct,
+      h: WT,
+      cells: [cfg.I, T, 1],
+      shape: `[${T}, ${fmtNum(cfg.I)}]`,
+      dimX: `I = ${fmtNum(cfg.I)}`,
+      dimY: tokenDim,
+      tokenAxis: 'y',
+      stream,
+      layer,
+    })
+    downTop = yAct - WT - GAP_Y
+    const down = b.mk({
+      id: `${p}w_down`,
+      name: cfg.gated ? 'W_down' : 'W_fc2',
+      desc: `Projects the ${fmtNum(cfg.I)} hidden features of each token back to ${fmtNum(H)}.`,
+      role: 'weight',
+      right: mlpR,
+      w: fI,
+      top: downTop,
+      h: fH,
+      cells: [cfg.I, H, 1],
+      shape: `[${fmtNum(cfg.I)}, ${fmtNum(H)}]`,
+      dimX: `I = ${fmtNum(cfg.I)}`,
+      dimY: chanDim,
+      stream,
+      layer,
+    })
+    mlpOut = b.mk({
+      id: `${p}mlp_out`,
+      name: 'MLP output',
+      desc: 'What the MLP adds to each token. MLPs are where most of the model\u2019s stored knowledge lives.',
+      role: 'act',
+      xc: lnC,
+      w: WT,
+      top: downTop,
+      h: fH,
+      cells: [T, H, 1],
+      shape: `[${T}, ${fmtNum(H)}]`,
+      dimX: tokenDim,
+      dimY: chanDim,
+      tokenAxis: 'x',
+      stream,
+      layer,
+    })
+    const upPairs: FlowPair[] = [{ dst: hid.id, a: ln2.id, b: gate.id }]
+    if (up && hidUp) upPairs.push({ dst: hidUp.id, a: ln2.id, b: up.id })
+    b.flow(sk(cfg.gated ? 'ffn_gate_up' : 'ffn_fc1'), 'matmul', upPairs)
+    b.flow(sk('ffn_activation'), 'map', [{ dst: act.id, a: hid.id, b: hidUp?.id }])
+    b.flow(sk(cfg.gated ? 'ffn_down' : 'ffn_fc2'), 'matmul', [{ dst: mlpOut.id, a: act.id, b: down.id }])
+    b.flow(sk('ffn_or_moe'), 'focus', [], [gate.id, ...(up ? [up.id] : []), hid.id, ...(hidUp ? [hidUp.id] : []), act.id, down.id, mlpOut.id])
+    b.arrow(`${p}a_ln2_hid`, [lnC, ln2.y - fH / 2 - 0.2], [mlpR - fI * 0.1, yH - WT / 2], ACT_COLOR, [sk(cfg.gated ? 'ffn_gate_up' : 'ffn_fc1')], 0.9)
+    b.arrow(`${p}a_w_hid`, [mlpR - fI / 2, y2 - fH - 0.2], [mlpR - fI / 2, yH + 0.4], WEIGHT_COLOR, [sk(cfg.gated ? 'ffn_gate_up' : 'ffn_fc1')], 0.9)
+    b.arrow(`${p}a_hid_act`, [mlpR - fI / 2, yH - WT - 0.2], [mlpR - fI / 2, yAct + 0.4], ACT_COLOR, [sk('ffn_activation')], 0.9)
+    b.arrow(`${p}a_act_down`, [mlpR - fI / 2, yAct - WT - 0.2], [mlpR - fI / 2, downTop + 0.4], ACT_COLOR, [sk(cfg.gated ? 'ffn_down' : 'ffn_fc2')], 0.9)
+    b.arrow(`${p}a_down_out`, [mlpR + 0.2, downTop - fH / 2], [lnL - 0.4, downTop - fH / 2], WEIGHT_COLOR, [sk(cfg.gated ? 'ffn_down' : 'ffn_fc2')])
+  }
+  b.flow(sk('post_ffn_norm'), 'map', [{ dst: mlpOut.id, a: mlpOut.id }])
+
+  const res2 = b.mk({
+    id: `${p}res2`,
+    name: `Residual after ${stream === 'vision' ? 'vision ' : ''}layer ${layer}`,
+    desc: 'The residual stream after this whole layer: x = x + MLP(Norm(x)). It flows straight down into the next layer.',
+    role: 'act',
+    xc: 0,
+    w: WT,
+    top: mlpOut.y + mlpOut.dy / 2,
+    h: fH,
+    cells: [T, H, 1],
+    shape: `[${T}, ${fmtNum(H)}]`,
+    dimX: tokenDim,
+    dimY: chanDim,
+    tokenAxis: 'x',
+    stream,
+    layer,
+  })
+  b.flow(sk('residual_2'), 'add', [{ dst: res2.id, a: res1.id, b: mlpOut.id }])
+  b.flow(sk('ffn_or_moe'), 'focus', [], [ln2.id])
+  b.arrow(`${p}a_mo_res`, [lnR + 0.2, res2.y], [-WT / 2 - 0.4, res2.y], ACT_COLOR, [sk('residual_2')])
+  b.stream(`${p}s2`, res1.y - res1.dy / 2, res2.y + res2.dy / 2, WT * 0.38, [sk('residual_2')])
+  b.text({ id: `${p}plus2`, text: '+', x: 0, y: res2.y + res2.dy / 2 + 1.6, z: 0.6, size: 2.2, weight: 800, color: '#17714f', align: 'center', stages: [sk('residual_2')] })
+
+  return { bottom: res2.y - res2.dy / 2, residOut: res2 }
+}
+
+function maskSentence(mask: number): string {
+  if (mask === MASK.causal) return 'Causal mask: a token may only look at itself and earlier tokens (upper triangle hatched).'
+  if (mask === MASK.sliding) return 'Sliding-window causal mask: only the most recent tokens are visible.'
+  if (mask === MASK.windowed) return 'Windowed mask: patches only attend within their local window.'
+  if (mask === MASK.prefix) return 'Prefix mask: image tokens see each other; text tokens are causal.'
+  return 'Bidirectional: every token sees every other token.'
+}
+
+function buildCondensedLayer(
+  st: ColumnState,
+  cfg: LayerCfg,
+  layer: number,
+  top: number,
+  residIn: AtlasBlock,
+  isSelectedOverview: boolean,
+): { bottom: number; residOut: AtlasBlock } {
+  const { b, WT } = st
+  const { T, H, sk, stream, prefix } = cfg
+  const p = `${prefix}C${layer}_`
+  const h = 2.5
+  const fH = featLen(H)
+  const fI = featLen(cfg.moe ? cfg.moe.I : cfg.I)
+  const attnR = -WT / 2 - GAP_X
+  const res = b.mk({
+    id: `${p}res`,
+    name: `Residual after ${stream === 'vision' ? 'vision ' : ''}layer ${layer}`,
+    desc: `Residual stream after layer ${layer}. Every layer has the same structure as the opened layer, with its own weights.`,
+    role: 'act',
+    xc: 0,
+    w: WT,
+    top,
+    h,
+    cells: [T, H, 1],
+    shape: `[${T}, ${fmtNum(H)}]`,
+    tokenAxis: 'x',
+    stream,
+    layer,
+    label: null,
+    condensed: true,
+  })
+  const attn = b.mk({
+    id: `${p}attn`,
+    name: `Layer ${layer} attention`,
+    desc: cfg.hasAttention
+      ? `Layer ${layer} self-attention weights: ${cfg.nh} heads (Q/K/V/O).`
+      : `Layer ${layer} token-mixing weights.`,
+    role: 'weight',
+    right: attnR,
+    w: fH,
+    top,
+    h,
+    d: Math.min(5.5, 0.9 + cfg.nh * 0.22),
+    cells: [H, 4, Math.max(1, cfg.nh)],
+    shape: cfg.hasAttention ? `${cfg.nh} heads x [${fmtNum(H)}, ${cfg.dh}] x 4` : `[${fmtNum(H)}, ${fmtNum(H)}]`,
+    stream,
+    layer,
+    label: null,
+    condensed: true,
+  })
+  const mlp = b.mk({
+    id: `${p}mlp`,
+    name: cfg.moe ? `Layer ${layer} experts` : `Layer ${layer} MLP`,
+    desc: cfg.moe ? `Layer ${layer}: ${cfg.moe.E} expert MLPs + router.` : `Layer ${layer} MLP weights (${fmtNum(H)} -> ${fmtNum(cfg.I)} -> ${fmtNum(H)}).`,
+    role: 'weight',
+    right: attnR - fH - GAP_X,
+    w: fI,
+    top,
+    h,
+    d: cfg.moe ? 4.2 : 1.6,
+    cells: [cfg.moe ? cfg.moe.I : cfg.I, 4, cfg.moe ? Math.min(64, cfg.moe.E) : cfg.gated ? 3 : 2],
+    shape: cfg.moe ? `${cfg.moe.E} x MLP(${fmtNum(cfg.moe.I)})` : `MLP ${fmtNum(H)} -> ${fmtNum(cfg.I)}`,
+    stream,
+    layer,
+    label: null,
+    condensed: true,
+  })
+  b.text({
+    id: `${p}tag`,
+    text: `${stream === 'vision' ? 'Vision layer' : 'Layer'} ${layer}`,
+    x: WT / 2 + 1.4,
+    y: top - h / 2 + 0.55,
+    z: 0.5,
+    size: 1.1,
+    weight: 650,
+    color: '#475569',
+  })
+  b.stream(`${p}s`, residIn.y - residIn.dy / 2, top, WT * 0.38, [])
+  if (isSelectedOverview) {
+    const keys = ['norm_1', 'attention', 'qkv_proj', 'qk_norm', 'rope', 'attn_scores_softmax', 'attn_context', 'o_proj', 'post_attn_norm']
+    for (const k of keys) b.flow(sk(k), 'map', [{ dst: res.id, a: residIn.id }], [attn.id])
+    const mk2 = ['norm_2', 'ffn_or_moe', 'moe_router', 'moe_experts', 'ffn_gate_up', 'ffn_fc1', 'ffn_activation', 'ffn_down', 'ffn_fc2', 'post_ffn_norm']
+    for (const k of mk2) b.flow(sk(k), 'map', [{ dst: res.id, a: residIn.id }], [mlp.id])
+    b.flow(sk('residual_1'), 'add', [{ dst: res.id, a: residIn.id }], [attn.id])
+    b.flow(sk('residual_2'), 'add', [{ dst: res.id, a: residIn.id }], [mlp.id])
+  }
+  return { bottom: top - h, residOut: res }
+}
+
+function buildLayerStack(
+  st: ColumnState,
+  numLayers: number,
+  selected: number,
+  top: number,
+  residIn: AtlasBlock,
+  detailed: boolean,
+  cfgForLayer: (l: number) => LayerCfg,
+  globalStage: string | null,
+): { bottom: number; residOut: AtlasBlock; openedIds: string[] } {
+  const { b } = st
+  let y = top
+  let res = residIn
+  const opened: string[] = []
+  const condensedIds: string[] = []
+  for (let l = 0; l < numLayers; l++) {
+    const before = b.blocks.length
+    if (l === selected && detailed) {
+      y -= 2.4
+      const r = buildDetailedLayer(st, cfgForLayer(l), l, numLayers, y, res)
+      y = r.bottom - GAP_Y - 1.6
+      res = r.residOut
+      for (let i = before; i < b.blocks.length; i++) opened.push(b.blocks[i].id)
+    } else {
+      const r = buildCondensedLayer(st, cfgForLayer(l), l, y, res, l === selected && !detailed)
+      y = r.bottom - 1.5
+      res = r.residOut
+      for (let i = before; i < b.blocks.length; i++) {
+        if (l === selected) opened.push(b.blocks[i].id)
+        else condensedIds.push(b.blocks[i].id)
+      }
+    }
+  }
+  if (globalStage) b.flow(globalStage, 'focus', [], condensedIds)
+  const word = st.stream === 'vision' ? 'Vision layer' : 'Layer'
+  const words = st.stream === 'vision' ? 'vision layers' : 'layers'
+  const before = condensedIds.filter(id => (b.blockById.get(id)?.layer ?? 0) < selected)
+  const after = condensedIds.filter(id => (b.blockById.get(id)?.layer ?? 0) > selected)
+  if (before.length) b.section(`${st.stream}_stack_before`, `${word}s 0-${selected - 1}`, `${selected} ${words}, same structure`, before)
+  b.section(`${st.stream}_opened`, `${word} ${selected} of ${numLayers}${detailed ? ' (opened)' : ''}`, detailed ? 'norm, attention, MLP in detail' : 'attention + MLP', opened, '#0369a1')
+  if (after.length) b.section(`${st.stream}_stack_after`, `${word}s ${selected + 1}-${numLayers - 1}`, `${numLayers - selected - 1} more ${words}, same structure, own weights`, after)
+  return { bottom: y, residOut: res, openedIds: opened }
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Embedding / output sections
+ * ---------------------------------------------------------------------------------------------- */
+
+function buildTextInput(
+  st: ColumnState,
+  spec: ArchSpec,
+  tokens: Array<{ text: string; tokenId: number }>,
+  spans: number[],
+  T: number,
+  top: number,
+  imageTokens: number,
+) {
+  const { b, WT } = st
+  const H = spec.hidden_size
+  const V = spec.vocab_size ?? 32000
+  const fH = featLen(H)
+  const textOnly = tokens.slice(imageTokens > 0 ? 1 : 0)
+  sectionHeader(
+    b,
+    'emb_hdr',
+    'Input and embedding',
+    imageTokens > 0
+      ? `${imageTokens} image tokens + "${textOnly.map(t => t.text).join('')}" (${textOnly.length} text tokens) -> ${T} vectors of ${fmtNum(H)}`
+      : `"${tokens.map(t => t.text).join('')}" -> ${T} tokens -> ${T} vectors of ${fmtNum(H)} numbers`,
+    WT / 2 + 4,
+    top + 0.4,
+    ['input_tokens', 'embed_tokens'],
+  )
+  const tiles = b.mk({
+    id: 'tokens_row',
+    name: 'Input tokens',
+    desc: 'The prompt split into sub-word tokens. Each column of every tensor below belongs to one of these tokens.',
+    role: 'io',
+    render: 'tokens',
+    xc: 0,
+    w: tokens.length * 3.4,
+    top: top - 3.2,
+    h: 3.4 * (264 / 220),
+    d: 0.5,
+    cells: [tokens.length, 1, 1],
+    shape: imageTokens > 0 ? `[${imageTokens} image + ${textOnly.length} text]` : `[${T}] text pieces`,
+    stream: 'text',
+    tokens,
+    tileSpans: spans,
+    label: null,
+  })
+  const ids = b.mk({
+    id: 'token_ids',
+    name: 'Token IDs',
+    desc: `Each token is replaced by its integer index in the ${fmtNum(V)}-entry vocabulary.`,
+    role: 'io',
+    xc: 0,
+    w: WT,
+    top: tiles.y - tiles.dy / 2 - 4.2,
+    h: 1.0,
+    cells: [T, 1, 1],
+    shape: `[${T}]`,
+    dimX: `T = ${T}`,
+    tokenAxis: 'x',
+    stream: 'text',
+    labelSize: 0.7,
+  })
+  const yE = ids.y - ids.dy / 2 - GAP_Y
+  const we = b.mk({
+    id: 'w_embed',
+    name: 'Token embedding W_E',
+    desc: `A learned table with one ${fmtNum(H)}-dim row per vocabulary entry (${fmtNum(V)} rows). Looking up a token ID copies its row.`,
+    role: 'weight',
+    right: -WT / 2 - GAP_X,
+    w: featLen(V),
+    top: yE,
+    h: fH,
+    cells: [V, H, 1],
+    shape: `[${fmtNum(V)}, ${fmtNum(H)}]`,
+    dimX: `V = ${fmtNum(V)}`,
+    dimY: `C = ${fmtNum(H)}`,
+    stream: 'text',
+  })
+  const res0 = b.mk({
+    id: 'resid0',
+    name: 'Input embeddings X0',
+    desc: 'One column per token: the token\u2019s embedding vector. This tensor is the start of the residual stream that runs through every layer.',
+    role: 'act',
+    xc: 0,
+    w: WT,
+    top: yE,
+    h: fH,
+    cells: [T, H, 1],
+    shape: `[${T}, ${fmtNum(H)}]`,
+    dimX: `T = ${T}`,
+    dimY: `C = ${fmtNum(H)}`,
+    tokenAxis: 'x',
+    stream: 'text',
+  })
+  b.flow('input_tokens', 'focus', [], [tiles.id])
+  b.flow('tokenizer', 'map', [{ dst: ids.id }], [tiles.id])
+  b.flow('embed_tokens', 'lookup', [{ dst: res0.id, a: ids.id, b: we.id }])
+    b.arrow('a_ids_res', [0, ids.y - ids.dy / 2 - 0.2], [0, yE + 0.4], ACT_COLOR, ['embed_tokens'])
+  b.arrow('a_we_res', [-WT / 2 - GAP_X + 0.2, yE - fH * 0.5], [-WT / 2 - 0.4, yE - fH * 0.5], WEIGHT_COLOR, ['embed_tokens'])
+  if (spec.positional === 'learned') {
+    const pe = b.mk({
+      id: 'w_pos',
+      name: 'Position embedding',
+      desc: 'A learned vector per position, added so the model knows token order.',
+      role: 'weight',
+      left: WT / 2 + GAP_X,
+      w: WT,
+      top: yE,
+      h: fH,
+      cells: [T, H, 1],
+      shape: `[${T}, ${fmtNum(H)}]`,
+      tokenAxis: 'x',
+      stream: 'text',
+    })
+    b.flow('embed_tokens', 'lookup', [{ dst: res0.id, a: ids.id, b: pe.id }])
+    b.arrow('a_pe_res', [WT / 2 + GAP_X - 0.2, yE - fH * 0.5], [WT / 2 + 0.4, yE - fH * 0.5], WEIGHT_COLOR, ['embed_tokens'])
+  }
+  return { res0, bottom: yE - fH }
+}
+
+function buildTextOutput(st: ColumnState, spec: ArchSpec, T: number, top: number, residIn: AtlasBlock, predictions: FlowPrediction[]) {
+  const { b, WT } = st
+  const H = spec.hidden_size
+  const V = spec.vocab_size ?? 32000
+  const fH = featLen(H)
+  const lnR = -WT / 2 - GAP_X
+  const lnC = lnR - WT / 2
+  const normName = spec.norm_type === 'layernorm' ? 'LayerNorm' : 'RMSNorm'
+  sectionHeader(b, 'out_hdr', 'Output: predict the next token', `final ${normName} -> unembed to ${fmtNum(V)} logits -> softmax`, WT / 2 + 4, top + 0.4, ['final_norm', 'lm_head', 'output_logits'])
+  const y = top - 3.2
+  const lnf = b.mk({
+    id: 'ln_f',
+    name: `Final ${normName}`,
+    desc: 'Normalizes the residual stream after the last layer.',
+    role: 'act',
+    xc: lnC,
+    w: WT,
+    top: y,
+    h: fH,
+    cells: [T, H, 1],
+    shape: `[${T}, ${fmtNum(H)}]`,
+    dimX: `T = ${T}`,
+    dimY: `C = ${fmtNum(H)}`,
+    tokenAxis: 'x',
+    stream: 'text',
+  })
+  const wl = b.mk({
+    id: 'w_lm',
+    name: spec.tied_embeddings ? 'LM head (= W_E, tied)' : 'LM head W_U',
+    desc: `Compares each final token vector with all ${fmtNum(V)} vocabulary vectors (a dot product each) to score every possible next token.${spec.tied_embeddings ? ' The weights are shared with the input embedding.' : ''}`,
+    role: 'weight',
+    right: lnC - WT / 2 - GAP_X,
+    w: featLen(V),
+    top: y,
+    h: fH,
+    cells: [V, H, 1],
+    shape: `[${fmtNum(H)}, ${fmtNum(V)}]`,
+    dimX: `V = ${fmtNum(V)}`,
+    dimY: `C = ${fmtNum(H)}`,
+    stream: 'text',
+  })
+  const yL = y - fH - GAP_Y
+  const logits = b.mk({
+    id: 'logits',
+    name: 'Logits',
+    desc: 'One raw score per vocabulary entry for every position (tokens are rows here).',
+    role: 'act',
+    right: wl.x + wl.dx / 2,
+    w: featLen(V),
+    top: yL,
+    h: WT,
+    cells: [V, T, 1],
+    shape: `[${T}, ${fmtNum(V)}]`,
+    dimX: `V = ${fmtNum(V)}`,
+    dimY: `T = ${T}`,
+    tokenAxis: 'y',
+    stream: 'text',
+  })
+  const probs = b.mk({
+    id: 'probs',
+    name: 'Softmax probabilities',
+    desc: 'Logits turned into probabilities that sum to 1 across the vocabulary. The last row predicts the next token.',
+    role: 'agg',
+    right: wl.x + wl.dx / 2,
+    w: featLen(V),
+    top: yL - WT - GAP_Y,
+    h: WT,
+    cells: [V, T, 1],
+    shape: `[${T}, ${fmtNum(V)}]`,
+    dimX: `V = ${fmtNum(V)}`,
+    dimY: `T = ${T}`,
+    tokenAxis: 'y',
+    stream: 'text',
+  })
+  const preds = b.mk({
+    id: 'predictions',
+    name: 'Next-token prediction',
+    desc: 'Most likely next tokens from the last position (illustrative values; no weights are loaded in the browser).',
+    role: 'io',
+    render: 'predictions',
+    left: WT / 2 + 4,
+    w: 32,
+    top: yL + 2,
+    h: (32 * (150 + Math.max(1, Math.min(5, predictions.length || 1)) * 104)) / 1000,
+    d: 0.5,
+    cells: [1, 1, 1],
+    shape: 'top-k',
+    stream: 'text',
+    predictions,
+    label: null,
+  })
+  b.flow('final_norm', 'map', [{ dst: lnf.id, a: residIn.id }])
+  b.flow('lm_head', 'matmul', [{ dst: logits.id, a: lnf.id, b: wl.id }])
+  b.flow('output_logits', 'map', [{ dst: probs.id, a: logits.id }], [preds.id])
+  b.arrow('a_res_lnf', [-WT * 0.22, y - fH * 0.3], [lnR + 0.3, y - fH * 0.3], ACT_COLOR, ['final_norm'])
+  b.arrow('a_lnf_logits', [lnC, y - fH - 0.2], [lnC - WT / 2 - GAP_X - 2, yL - WT / 2], ACT_COLOR, ['lm_head'], 0.9)
+  b.arrow('a_wl_logits', [wl.x, y - fH - 0.2], [wl.x, yL + 0.4], WEIGHT_COLOR, ['lm_head'], 0.9)
+  b.arrow('a_logits_probs', [wl.x, yL - WT - 0.2], [wl.x, yL - WT - GAP_Y + 0.4], AGG_COLOR, ['output_logits'], 0.9)
+  b.stream('s_final', residIn.y - residIn.dy / 2, y - fH * 0.3, WT * 0.38, ['final_norm'])
+  return { bottom: Math.min(probs.y - probs.dy / 2, preds.y - preds.dy / 2) }
+}
+
+function buildVisionInput(st: ColumnState, spec: ArchSpec, grid: VisionPatchGrid, Tv: number, top: number) {
+  const { b, WT } = st
+  const v = spec.vision!
+  const Hv = v.hidden_size
+  const fH = featLen(Hv)
+  const p = grid.patchSize
+  const tp = v.temporal_patch_size ?? 1
+  const patchIn = grid.channels * p * p * (v.patch_embed_kind === 'conv3d' ? tp : 1)
+  sectionHeader(
+    b,
+    'vimg_hdr',
+    'Image input and patch embedding',
+    `${grid.imageWidth}x${grid.imageHeight} image -> ${grid.rows}x${grid.cols} patches of ${p}px -> ${Tv} vectors of ${fmtNum(Hv)}`,
+    WT / 2 + 4,
+    top + 0.4,
+    ['image_input', 'patch_embed'],
+  )
+  const side = 22
+  const img = b.mk({
+    id: 'image',
+    name: 'Input image',
+    desc: `The image is cut into a ${grid.rows}x${grid.cols} grid of ${p}x${p}-pixel patches. Each patch becomes one token.`,
+    role: 'vision',
+    render: 'image',
+    xc: 0,
+    w: side,
+    top: top - 3.2,
+    h: side,
+    d: 0.4,
+    cells: [grid.cols, grid.rows, 1],
+    shape: `[${grid.channels}, ${grid.imageHeight}, ${grid.imageWidth}]`,
+    stream: 'vision',
+    gridRows: grid.rows,
+    gridCols: grid.cols,
+    label: null,
+  })
+  const yE = img.y - side / 2 - GAP_Y - 1
+  const wp = b.mk({
+    id: 'w_patch',
+    name: 'Patch embedding W_P',
+    desc: `A learned ${v.patch_embed_kind === 'conv3d' ? '3D ' : ''}convolution: each flattened patch of ${fmtNum(patchIn)} pixel values is projected to ${fmtNum(Hv)} features.`,
+    role: 'weight',
+    right: -WT / 2 - GAP_X,
+    w: featLen(patchIn),
+    top: yE,
+    h: fH,
+    cells: [patchIn, Hv, 1],
+    shape: `[${fmtNum(patchIn)}, ${fmtNum(Hv)}]`,
+    dimX: `${grid.channels}x${p}x${p}${v.patch_embed_kind === 'conv3d' ? `x${tp}` : ''}`,
+    dimY: `C = ${fmtNum(Hv)}`,
+    stream: 'vision',
+  })
+  const res0 = b.mk({
+    id: 'v_resid0',
+    name: 'Patch embeddings',
+    desc: `One column per patch${grid.hasCls ? ' (plus a learned [CLS] summary token)' : ''}${grid.numRegisters ? ` and ${grid.numRegisters} register tokens` : ''}. This starts the vision residual stream.`,
+    role: 'act',
+    xc: 0,
+    w: WT,
+    top: yE,
+    h: fH,
+    cells: [Tv, Hv, 1],
+    shape: `[${Tv}, ${fmtNum(Hv)}]`,
+    dimX: `N = ${Tv}`,
+    dimY: `C = ${fmtNum(Hv)}`,
+    tokenAxis: 'x',
+    stream: 'vision',
+  })
+  b.flow('image_input', 'focus', [], [img.id])
+  b.flow('patch_embed', 'matmul', [{ dst: res0.id, a: img.id, b: wp.id }])
+  b.flow('cls_pos_embed', 'map', [{ dst: res0.id, a: res0.id }])
+  b.flow('vision_pre_norm', 'map', [{ dst: res0.id, a: res0.id }])
+  b.arrow('a_img_res', [0, img.y - side / 2 - 0.2], [0, yE + 0.4], ACT_COLOR, ['patch_embed'])
+  b.arrow('a_wp_res', [-WT / 2 - GAP_X + 0.2, yE - fH / 2], [-WT / 2 - 0.4, yE - fH / 2], WEIGHT_COLOR, ['patch_embed'])
+  return { res0, bottom: yE - fH }
+}
+
+function buildVisionOutput(st: ColumnState, spec: ArchSpec, Tv: number, top: number, residIn: AtlasBlock, predictions: FlowPrediction[]) {
+  const { b, WT } = st
+  const v = spec.vision!
+  const Hv = v.hidden_size
+  const fH = featLen(Hv)
+  const lnR = -WT / 2 - GAP_X
+  const lnC = lnR - WT / 2
+  const y = top - 3.2
+  sectionHeader(b, 'vout_hdr', 'Vision output', v.head_type === 'classifier' ? `post-norm -> [CLS] -> ${fmtNum(v.num_labels ?? 1000)} class scores` : 'post-norm -> visual features', WT / 2 + 4, top + 0.4, ['vision_post_norm', 'vision_head'])
+  const post = b.mk({
+    id: 'v_post',
+    name: `Post ${v.norm_type === 'rmsnorm' ? 'RMSNorm' : 'LayerNorm'}`,
+    desc: 'Final normalization of every patch vector after the last vision layer.',
+    role: 'act',
+    xc: lnC,
+    w: WT,
+    top: y,
+    h: fH,
+    cells: [Tv, Hv, 1],
+    shape: `[${Tv}, ${fmtNum(Hv)}]`,
+    dimX: `N = ${Tv}`,
+    dimY: `C = ${fmtNum(Hv)}`,
+    tokenAxis: 'x',
+    stream: 'vision',
+  })
+  b.flow('vision_post_norm', 'map', [{ dst: post.id, a: residIn.id }])
+  b.arrow('a_vres_post', [-WT * 0.22, y - fH * 0.3], [lnR + 0.3, y - fH * 0.3], ACT_COLOR, ['vision_post_norm'])
+  b.stream('vs_final', residIn.y - residIn.dy / 2, y - fH * 0.3, WT * 0.38, ['vision_post_norm'])
+  let bottom = y - fH
+  if (spec.modality === 'vision') {
+    const nl = v.num_labels ?? v.projection_dim ?? 1000
+    const wh = b.mk({
+      id: 'w_vhead',
+      name: v.head_type === 'classifier' ? 'Classifier W_cls' : 'Head projection',
+      desc: v.head_type === 'classifier' ? `Maps the [CLS] vector to ${fmtNum(nl)} class scores.` : `Projects pooled features to ${fmtNum(nl)} dims.`,
+      role: 'weight',
+      right: lnC - WT / 2 - GAP_X,
+      w: featLen(nl),
+      top: y,
+      h: fH,
+      cells: [nl, Hv, 1],
+      shape: `[${fmtNum(Hv)}, ${fmtNum(nl)}]`,
+      dimX: `K = ${fmtNum(nl)}`,
+      dimY: `C = ${fmtNum(Hv)}`,
+      stream: 'vision',
+    })
+    const logits = b.mk({
+      id: 'v_logits',
+      name: v.head_type === 'classifier' ? 'Class scores' : 'Image embedding',
+      desc: 'One score per class (or one feature per output dim) for the whole image.',
+      role: 'agg',
+      right: wh.x + wh.dx / 2,
+      w: featLen(nl),
+      top: y - fH - GAP_Y,
+      h: 1.4,
+      cells: [nl, 1, 1],
+      shape: `[${fmtNum(nl)}]`,
+      dimX: `K = ${fmtNum(nl)}`,
+      stream: 'vision',
+    })
+    const preds = b.mk({
+      id: 'v_predictions',
+      name: 'Top classes',
+      desc: 'Highest-scoring classes (illustrative values; no weights are loaded in the browser).',
+      role: 'io',
+      render: 'predictions',
+      left: WT / 2 + 4,
+      w: 32,
+      top: y - fH - GAP_Y + 2,
+      h: (32 * (150 + Math.max(1, Math.min(5, predictions.length || 1)) * 104)) / 1000,
+      d: 0.5,
+      cells: [1, 1, 1],
+      shape: 'top-k',
+      stream: 'vision',
+      predictions,
+      label: null,
+    })
+    b.flow('vision_head', 'matmul', [{ dst: logits.id, a: post.id, b: wh.id }], [preds.id])
+    b.arrow('a_wh', [wh.x, y - fH - 0.2], [wh.x, y - fH - GAP_Y + 0.4], WEIGHT_COLOR, ['vision_head'], 0.9)
+    bottom = Math.min(logits.y - logits.dy / 2, preds.y - preds.dy / 2)
+  }
+  return { post, bottom }
+}
+
+function buildProjector(st: ColumnState, spec: ArchSpec, grid: VisionPatchGrid, Tv: number, top: number, visOut: AtlasBlock) {
+  const { b, WT } = st
+  const pr = spec.projector!
+  const Nm = Math.max(1, grid.mergedTokens || Math.floor(Tv / Math.max(1, pr.spatial_merge_size ** 2)))
+  const WTm = seqLen(Nm)
+  const y = top - 3.2
+  sectionHeader(
+    b,
+    'proj_hdr',
+    'Projector: vision -> language space',
+    `${Tv} patches -> ${Nm} image tokens of ${fmtNum(pr.out_dim)} (the text model\u2019s width)`,
+    WT / 2 + 4,
+    top + 0.4,
+    ['projector_merger'],
+  )
+  const merged = b.mk({
+    id: 'p_merged',
+    name: pr.spatial_merge_size > 1 ? `${pr.spatial_merge_size}x${pr.spatial_merge_size} merged patches` : 'Selected patches',
+    desc: pr.spatial_merge_size > 1 ? `Neighboring ${pr.spatial_merge_size}x${pr.spatial_merge_size} patches are concatenated into one vector, cutting the token count by ${pr.spatial_merge_size ** 2}x.` : 'Vision features handed to the projector.',
+    role: 'adapter',
+    xc: 0,
+    w: WTm,
+    top: y,
+    h: featLen(pr.in_dim),
+    cells: [Nm, pr.in_dim, 1],
+    shape: `[${Nm}, ${fmtNum(pr.in_dim)}]`,
+    dimX: `N' = ${Nm}`,
+    dimY: `${fmtNum(pr.in_dim)}`,
+    tokenAxis: 'x',
+    stream: 'proj',
+  })
+  const yW = y - merged.dy - GAP_Y
+  const wproj = b.mk({
+    id: 'w_proj',
+    name: pr.kind === 'linear' ? 'W_proj' : 'Projector MLP',
+    desc: `Learned ${pr.kind === 'linear' ? 'linear layer' : '2-layer MLP'} mapping ${fmtNum(pr.in_dim)} -> ${fmtNum(pr.out_dim)} so image tokens live in the same space as word embeddings.`,
+    role: 'weight',
+    right: -WTm / 2 - GAP_X,
+    w: featLen(pr.in_dim),
+    top: yW,
+    h: featLen(pr.out_dim),
+    cells: [pr.in_dim, pr.out_dim, pr.kind === 'linear' ? 1 : 2],
+    shape: `[${fmtNum(pr.in_dim)}, ${fmtNum(pr.out_dim)}]`,
+    dimX: fmtNum(pr.in_dim),
+    dimY: `C = ${fmtNum(pr.out_dim)}`,
+    stream: 'proj',
+  })
+  const out = b.mk({
+    id: 'p_out',
+    name: 'Image tokens',
+    desc: `${Nm} visual tokens, each a ${fmtNum(pr.out_dim)}-dim vector ready to sit next to the text tokens.`,
+    role: 'adapter',
+    xc: 0,
+    w: WTm,
+    top: yW,
+    h: featLen(pr.out_dim),
+    cells: [Nm, pr.out_dim, 1],
+    shape: `[${Nm}, ${fmtNum(pr.out_dim)}]`,
+    dimX: `N' = ${Nm}`,
+    dimY: `C = ${fmtNum(pr.out_dim)}`,
+    tokenAxis: 'x',
+    stream: 'proj',
+  })
+  b.flow('projector_merger', 'map', [{ dst: merged.id, a: visOut.id }], [wproj.id, out.id])
+  for (const k of ['proj_spatial_merge', 'proj_pixel_unshuffle', 'proj_avg_pool']) b.flow(k, 'map', [{ dst: merged.id, a: visOut.id }])
+  for (const k of ['proj_mlp', 'proj_linear']) b.flow(k, 'matmul', [{ dst: out.id, a: merged.id, b: wproj.id }])
+  b.arrow('a_vis_merge', [0, visOut.y - visOut.dy / 2 - 0.2], [0, y + 0.4], ACT_COLOR, ['projector_merger'])
+  b.arrow('a_merge_out', [0, merged.y - merged.dy / 2 - 0.2], [0, yW + 0.4], ACT_COLOR, ['proj_mlp', 'proj_linear'])
+  b.arrow('a_wproj_out', [-WTm / 2 - GAP_X + 0.2, out.y], [-WTm / 2 - 0.4, out.y], WEIGHT_COLOR, ['proj_mlp', 'proj_linear'])
+  return { out, bottom: yW - out.dy }
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Entry point
+ * ---------------------------------------------------------------------------------------------- */
+
+function shiftBlocks(b: AtlasBuilder, fromBlock: number, fromArrow: number, fromText: number, fromStream: number, dx: number, dy: number) {
+  for (let i = fromBlock; i < b.blocks.length; i++) {
+    b.blocks[i].x += dx
+    b.blocks[i].y += dy
+  }
+  for (let i = fromArrow; i < b.arrows.length; i++) {
+    const a = b.arrows[i]
+    a.from = [a.from[0] + dx, a.from[1] + dy]
+    a.to = [a.to[0] + dx, a.to[1] + dy]
+  }
+  for (let i = fromText; i < b.texts.length; i++) {
+    b.texts[i].x += dx
+    b.texts[i].y += dy
+  }
+  for (let i = fromStream; i < b.streams.length; i++) {
+    b.streams[i].x += dx
+    b.streams[i].top += dy
+    b.streams[i].bottom += dy
+  }
+}
+
+function blocksMinX(b: AtlasBuilder, from: number, to: number): number {
+  let m = Infinity
+  for (let i = from; i < to; i++) m = Math.min(m, b.blocks[i].x - b.blocks[i].dx / 2)
+  return m
+}
+
+function blocksMaxX(b: AtlasBuilder, from: number, to: number): number {
+  let m = -Infinity
+  for (let i = from; i < to; i++) m = Math.max(m, b.blocks[i].x + b.blocks[i].dx / 2)
+  return m
+}
+
+export function buildModelAtlas(spec: ArchSpec, opts: AtlasOptions): AtlasLayout {
+  const b = new AtlasBuilder()
+  const tokens = opts.tokens.length > 0 ? opts.tokens : [{ text: '<s>', tokenId: 1 }]
+  const detailed = opts.preset >= 2
+  const heroIds: string[] = []
+
+  const hasVision = Boolean(spec.vision) && (spec.modality === 'vision' || spec.modality === 'vlm')
+  let projOut: AtlasBlock | null = null
+  let imageTokens = 0
+  let columnLabels: string[] = tokens.map(t => t.text)
+  let columnTokenIds: number[] = tokens.map(t => t.tokenId)
+
+  if (hasVision && spec.vision) {
+    const grid: VisionPatchGrid =
+      opts.grid ?? {
+        rows: 14,
+        cols: 14,
+        patchSize: spec.vision.patch_size ?? 16,
+        numPatches: spec.vision.num_patches ?? 196,
+        hasCls: spec.vision.has_cls_token,
+        numRegisters: spec.vision.num_register_tokens,
+        spatialMergeSize: spec.projector?.spatial_merge_size ?? 1,
+        mergedTokens: spec.vision.num_patches ?? 196,
+        totalVisionTokens: spec.vision.num_patches ?? 196,
+        imageHeight: 224,
+        imageWidth: 224,
+        channels: spec.vision.num_channels || 3,
+        temporalPatchSize: spec.vision.temporal_patch_size,
+      }
+    const Tv = Math.max(1, grid.numPatches + (grid.hasCls ? 1 : 0) + (grid.numRegisters || 0))
+    const st: ColumnState = { b, WT: seqLen(Tv), tokenLabels: [], stream: 'vision' }
+    const vinStart = b.blocks.length
+    const vin = buildVisionInput(st, spec, grid, Tv, 0)
+    b.section('vision_input', 'Image -> patches', `${grid.rows}x${grid.cols} patches -> ${Tv} x ${fmtNum(spec.vision.hidden_size)}`, b.blocks.slice(vinStart).map(x => x.id), '#6337b3')
+    heroIds.push('image', 'w_patch', 'v_resid0')
+    const baseCfg = visionLayerCfg(spec, Tv, opts)!
+    const nL = Math.max(1, spec.vision.num_layers)
+    const sel = Math.max(0, Math.min(nL - 1, opts.selectedVisionLayer))
+    const stack = buildLayerStack(st, nL, sel, vin.bottom - GAP_Y, vin.res0, detailed, () => baseCfg, 'vision_global_encoder')
+    if (spec.modality === 'vision') heroIds.push(...stack.openedIds.slice(0, 18))
+    const voutStart = b.blocks.length
+    const vout = buildVisionOutput(st, spec, Tv, stack.bottom - 1, stack.residOut, opts.visionPredictions ?? [])
+    b.section('vision_output', 'Vision output', spec.modality === 'vision' ? 'post-norm + classifier' : 'post-norm features', b.blocks.slice(voutStart).filter(x => x.render === 'tensor').map(x => x.id), '#6337b3')
+    if (spec.modality === 'vlm' && spec.projector && spec.fusion?.strategy !== 'cross_attention') {
+      imageTokens = Math.max(1, grid.mergedTokens || 1)
+    }
+    if (spec.modality === 'vlm' && spec.projector) {
+      const pjStart = b.blocks.length
+      const pj = buildProjector(st, spec, grid, Tv, vout.bottom - GAP_Y, vout.post)
+      b.section('projector', 'Projector', 'image features -> text space', b.blocks.slice(pjStart).map(x => x.id), '#a22e66')
+      projOut = pj.out
+    }
+  }
+
+  if (spec.modality !== 'vision') {
+    const T = imageTokens + tokens.length
+    const tiles = imageTokens > 0 ? [{ text: `<image> x${imageTokens}`, tokenId: spec.fusion?.image_token_index ?? 0 }, ...tokens] : tokens
+    const spans = imageTokens > 0 ? [imageTokens, ...tokens.map(() => 1)] : tokens.map(() => 1)
+    if (imageTokens > 0) {
+      columnLabels = [...Array.from({ length: imageTokens }, (_, i) => `image ${i}`), ...tokens.map(t => t.text)]
+      columnTokenIds = [...Array.from({ length: imageTokens }, () => spec.fusion?.image_token_index ?? 0), ...tokens.map(t => t.tokenId)]
+    }
+    const st: ColumnState = { b, WT: seqLen(T), tokenLabels: columnLabels, stream: 'text' }
+    const startBlock = b.blocks.length
+    const startArrow = b.arrows.length
+    const startText = b.texts.length
+    const startStream = b.streams.length
+    const tinStart = b.blocks.length
+    const tin = buildTextInput(st, spec, tiles, spans, T, 0, imageTokens)
+    b.section('text_input', 'Input + embedding', `${T} tokens -> ${T} x ${fmtNum(spec.hidden_size)}`, b.blocks.slice(tinStart).map(x => x.id), '#17714f')
+    heroIds.push('tokens_row', 'token_ids', 'w_embed', 'resid0')
+    const nL = Math.max(1, spec.num_layers)
+    const sel = Math.max(0, Math.min(nL - 1, opts.selectedLayer))
+    const cfgFor = (l: number) => textLayerCfg(spec, T, l, opts, imageTokens)
+    const stack = buildLayerStack(st, nL, sel, tin.bottom - GAP_Y, tin.res0, detailed, cfgFor, null)
+    if (spec.modality !== 'vlm') heroIds.push(...stack.openedIds.slice(0, 18))
+    const toutStart = b.blocks.length
+    buildTextOutput(st, spec, T, stack.bottom - 1, stack.residOut, opts.predictions ?? [])
+    b.section('text_output', 'Output head', `next-token scores over ${fmtNum(spec.vocab_size ?? 0)} words`, b.blocks.slice(toutStart).filter(x => x.render === 'tensor').map(x => x.id), '#9a5a0b')
+
+    if (hasVision && projOut) {
+      // Place the text column to the right of the vision column, starting where the projector ends.
+      const visMaxX = blocksMaxX(b, 0, startBlock)
+      const textMinX = blocksMinX(b, startBlock, b.blocks.length)
+      const dx = visMaxX - textMinX + 26
+      const dy = projOut.y - (b.blockById.get('resid0')!.y)
+      shiftBlocks(b, startBlock, startArrow, startText, startStream, dx, dy)
+      const r0 = b.blockById.get('resid0')!
+      b.flow('mm_fusion', 'add', [{ dst: r0.id, a: projOut.id, b: 'token_ids' }])
+      b.flow('cross_attention', 'map', [{ dst: r0.id, a: projOut.id }])
+      b.arrow('a_proj_text', [projOut.x + projOut.dx / 2 + 0.3, projOut.y], [r0.x - r0.dx / 2 - featLen(spec.vocab_size ?? 32000) - GAP_X - 1.2, projOut.y], '#c24a84', ['mm_fusion', 'cross_attention', 'projector_merger'], 1.4)
+      b.text({
+        id: 'fusion_note',
+        text: 'image tokens join the text sequence',
+        x: projOut.x + projOut.dx / 2 + 2,
+        y: projOut.y + 2.2,
+        z: 0.6,
+        size: 1.1,
+        weight: 650,
+        color: '#a22e66',
+        stages: ['mm_fusion', 'cross_attention'],
+      })
+      heroIds.push('p_out', 'w_proj')
+    }
+  }
+
+  // Stage membership per block.
+  for (const [stage, f] of b.flows) {
+    for (const id of f.focus) {
+      const blk = b.blockById.get(id)
+      if (blk && !blk.stages.includes(stage)) blk.stages.push(stage)
+    }
+  }
+
+  const bounds = new THREE.Box3()
+  for (const blk of b.blocks) {
+    bounds.expandByPoint(new THREE.Vector3(blk.x - blk.dx / 2, blk.y - blk.dy / 2, blk.z - blk.dz / 2))
+    bounds.expandByPoint(new THREE.Vector3(blk.x + blk.dx / 2, blk.y + blk.dy / 2, blk.z + blk.dz / 2))
+  }
+  for (const t of b.texts) bounds.expandByPoint(new THREE.Vector3(t.x + t.text.length * t.size * 0.42, t.y, t.z))
+
+  const sections: AtlasSection[] = []
+  for (const def of b.sectionDefs) {
+    let top = -Infinity
+    let bottom = Infinity
+    let maxX = -Infinity
+    for (const id of def.ids) {
+      const blk = b.blockById.get(id)
+      if (!blk) continue
+      top = Math.max(top, blk.y + blk.dy / 2)
+      bottom = Math.min(bottom, blk.y - blk.dy / 2)
+      if (blk.render === 'tensor') maxX = Math.max(maxX, blk.x + blk.dx / 2)
+    }
+    if (!Number.isFinite(top) || !Number.isFinite(maxX)) continue
+    sections.push({ id: def.id, title: def.title, subtitle: def.subtitle, x: maxX + 30, top, bottom, z: 0, color: def.color })
+  }
+
+  return {
+    columnLabels,
+    columnTokenIds,
+    sections,
+    blocks: b.blocks,
+    blockById: b.blockById,
+    flows: b.flows,
+    arrows: b.arrows,
+    texts: b.texts,
+    streams: b.streams,
+    bounds,
+    heroIds: heroIds.filter(id => b.blockById.has(id)),
+  }
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Tensor shader
+ * ---------------------------------------------------------------------------------------------- */
+
+const VERT = /* glsl */ `
 out vec2 vUv;
 out vec3 vNormal;
-out vec3 vWorldPos;
-
 void main() {
   vUv = uv;
-  vNormal = normalize(normal);
-  vec4 worldPos = modelMatrix * vec4(position, 1.0);
-  vWorldPos = worldPos.xyz;
-  gl_Position = projectionMatrix * viewMatrix * worldPos;
+  vNormal = normal;
+  gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.0);
 }
 `
 
-const TENSOR_FRAGMENT_SHADER = /* glsl */ `
+const FRAG = /* glsl */ `
 precision highp float;
-
 in vec2 vUv;
 in vec3 vNormal;
-in vec3 vWorldPos;
-
-uniform vec3 uBaseColor;
-uniform vec3 uDarkColor;
-uniform vec3 uPosColor;
-uniform vec3 uNegColor;
-uniform vec3 uGridDims;
-uniform float uSeed;
-uniform float uWaveRow;
-uniform float uIsActive;
-uniform float uIsSelected;
-uniform float uDimMix;
-uniform float uMaskMode;
-uniform float uShowFineGrid;
-uniform float uTime;
-
 out vec4 fragColor;
 
-float gridLine(vec2 coord, vec2 df, float period, float thickness) {
-  vec2 dist = abs(fract(coord / period - 0.5) - 0.5) * period / max(df, vec2(0.0001));
-  float d = min(dist.x, dist.y);
-  return 1.0 - smoothstep(thickness * 0.5, thickness * 0.5 + 1.0, d);
+uniform vec3 uColor;
+uniform vec3 uDark;
+uniform vec3 uPos;
+uniform vec3 uNeg;
+uniform vec3 uBg;
+uniform vec3 uCells;
+uniform float uSeed;
+uniform float uHighlight;
+uniform float uDim;
+uniform float uFill;
+uniform float uFillAxis;
+uniform float uMask;
+uniform float uMaskParam;
+uniform vec4 uBandA;
+uniform vec4 uBandB;
+uniform vec3 uFocusCell;
+uniform float uDetail;
+uniform float uGhost;
+uniform float uOpacity;
+
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+float lineAt(float coord, float cellsPerPx, float period) {
+  float d = abs(fract(coord / period + 0.5) - 0.5) * period / max(cellsPerPx, 1e-5);
+  return 1.0 - smoothstep(0.35, 1.15, d);
+}
+
+float bandMask(vec4 band, vec2 uv, vec2 cells, vec2 fw) {
+  if (band.w <= 0.001) return 0.0;
+  bool col = band.x < 0.5;
+  float coord = col ? uv.x : 1.0 - uv.y;
+  float n = col ? cells.x : cells.y;
+  float cpp = col ? fw.x : fw.y;
+  float target = floor(clamp(band.y, 0.0, 0.9999) * n) + 0.5;
+  float d = abs(coord * n - target);
+  float halfW = max(0.5, 1.6 * cpp);
+  return (1.0 - smoothstep(halfW, halfW + cpp, d)) * band.w;
 }
 
 void main() {
-  vec3 absN = abs(vNormal);
-  vec2 faceCells;
-  if (absN.y > 0.5) {
-    faceCells = vec2(uGridDims.x, uGridDims.z);
-  } else if (absN.x > 0.5) {
-    faceCells = vec2(uGridDims.z, uGridDims.y);
-  } else {
-    faceCells = vec2(uGridDims.x, uGridDims.y);
-  }
-  faceCells = max(faceCells, vec2(4.0));
+  vec3 an = abs(vNormal);
+  bool front = an.z > 0.5;
+  bool topFace = an.y > 0.5;
+  vec2 cells = topFace ? uCells.xz : (an.x > 0.5 ? uCells.zy : uCells.xy);
+  cells = max(cells, vec2(1.0));
+  vec2 cc = vUv * cells;
+  vec2 fw = max(fwidth(cc), vec2(1e-5));
+  float pxMin = 1.0 / max(fw.x, fw.y);
 
-  vec2 cellCoord = vUv * faceCells;
-  vec2 fw = max(fwidth(cellCoord), vec2(0.0001));
-  float maxFw = max(fw.x, fw.y);
+  float shade = topFace ? (vNormal.y > 0.0 ? 1.07 : 0.72) : (front ? (vNormal.z > 0.0 ? 1.0 : 0.78) : 0.84);
+  vec3 col = mix(uDark, uColor, 0.8 + 0.2 * vUv.y) * shade;
 
-  // Camera distance fade matching bbycroft/llm-viz LOD attenuation
-  float dist = distance(cameraPosition, vWorldPos);
-  float distT = clamp((dist - 16.0) / 68.0, 0.0, 1.0);
+  ivec2 ci = ivec2(floor(cc));
+  if (((ci.x + ci.y) & 1) == 0) col *= mix(1.0, 0.95, smoothstep(3.0, 9.0, pxMin));
 
-  // Directional architectural lighting across top, front, and side faces (in linear color)
-  float faceShade = absN.y * 1.12 + absN.z * 0.96 + absN.x * 0.88;
-  vec3 baseCol = mix(uDarkColor, uBaseColor, clamp(vUv.y * 0.55 + 0.42, 0.0, 1.0)) * faceShade;
+  // Per-cell signed value (illustrative).
+  float val = hash12(vec2(ci) + vec2(uSeed * 17.0, uSeed * 5.3)) * 2.0 - 1.0;
+  val = sign(val) * pow(abs(val), 1.4);
 
-  // Per-cell checkerboard parity softened smoothly with camera distance
-  ivec2 cellInt = ivec2(floor(cellCoord));
-  if (((cellInt.x + cellInt.y) & 1) == 0) {
-    baseCol *= mix(0.88, 1.0, distT);
-  }
+  // Each cell carries its own value: subtle light/dark shading once cells are a few pixels wide,
+  // so tensors read as grids of numbers instead of flat slabs.
+  float cellVis = smoothstep(2.5, 7.0, pxMin);
+  col *= 1.0 + val * 0.13 * cellVis;
 
-  // Per-cell deterministic signed scalar cylindrical dots (r = 0.34, r^2 = 0.1156)
-  vec2 cellIdx = vec2(cellInt);
-  vec2 cellUv = fract(cellCoord);
-  float h = fract(sin(dot(cellIdx + vec2(uSeed, uSeed * 0.71), vec2(127.1, 311.7))) * 43758.5453);
-  float scalarVal = h * 2.0 - 1.0;
+  // Raised-cell bevel: light top-left edge, dark bottom-right edge.
+  vec2 fc = fract(cc);
+  float bev = smoothstep(6.0, 14.0, pxMin);
+  float edgeL = 1.0 - smoothstep(0.0, 0.12, fc.x);
+  float edgeT = 1.0 - smoothstep(0.0, 0.12, 1.0 - fc.y);
+  float edgeR = 1.0 - smoothstep(0.0, 0.12, 1.0 - fc.x);
+  float edgeB = 1.0 - smoothstep(0.0, 0.12, fc.y);
+  col *= 1.0 + bev * (0.09 * max(edgeL, edgeT) - 0.12 * max(edgeR, edgeB));
+  vec2 f = fract(cc) - 0.5;
+  float r = length(f);
+  float aa = 0.8 / max(pxMin, 1.0);
+  float dotMask = 1.0 - smoothstep(0.31 - aa, 0.31 + aa, r);
+  float dotVis = uDetail * smoothstep(9.0, 20.0, pxMin);
+  vec3 zeroC = mix(col, vec3(0.60, 0.63, 0.68), 0.45);
+  vec3 valC = val >= 0.0 ? mix(zeroC, uPos, abs(val)) : mix(zeroC, uNeg, abs(val));
+  col = mix(col, valC, dotMask * dotVis);
 
-  // Smooth activation wave modulation along active token/patch row
-  float normRow = 1.0 - vUv.y;
-  float waveBand = exp(-pow((normRow - uWaveRow) * 5.2, 2.0));
-  float activeBoost = uIsActive * (0.28 + 0.72 * waveBand);
-  float modScalar = clamp(scalarVal + activeBoost * (0.45 * sin(cellIdx.x * 0.55 + uTime * 3.0)), -1.0, 1.0);
-
-  // Screen-space derivative LOD fade for 1-cell grid and circular scalar dots
-  float lod1 = uShowFineGrid * (1.0 - smoothstep(0.38, 1.05, maxFw)) * (1.0 - distT * 0.65);
-  vec2 dDot = cellUv - 0.5;
-  float dotMask = 1.0 - smoothstep(0.095, 0.135, dot(dDot, dDot));
-  vec3 zeroCol = mix(baseCol, vec3(0.45, 0.50, 0.58), 0.25);
-  float valWeight = clamp(abs(modScalar), 0.0, 1.0);
-  vec3 scalarTint = modScalar >= 0.0
-    ? mix(zeroCol, uPosColor, valWeight)
-    : mix(zeroCol, uNegColor, valWeight);
-  vec3 col = mix(baseCol, scalarTint, dotMask * lod1 * 0.88);
-
-  // Active row luminous band across cell strip
-  if (uIsActive > 0.5) {
-    col = mix(col, uPosColor, waveBand * 0.28);
-  }
-
-  // Causal / Sliding-Window lower-triangular architectural hatch on attention score slabs
-  if (uMaskMode > 0.5 && (absN.y > 0.5 || absN.z > 0.5)) {
-    float cNorm = vUv.x;
-    float rNorm = 1.0 - vUv.y;
-    bool isMasked = false;
-    if (uMaskMode < 1.5) {
-      isMasked = cNorm > rNorm + 0.02;
-    } else if (uMaskMode < 2.5) {
-      isMasked = (cNorm > rNorm + 0.02) || (rNorm - cNorm > 0.36);
-    }
-    if (isMasked) {
-      float hatch = step(0.55, fract((cellCoord.x + cellCoord.y) * 0.45));
-      col = mix(vec3(0.76, 0.81, 0.89), vec3(0.58, 0.65, 0.76), hatch);
+  // Attention masks (front face, exact per cell).
+  if (uMask > 0.5 && front) {
+    float qi = floor((1.0 - vUv.y) * cells.y);
+    float kj = floor(vUv.x * cells.x);
+    bool masked = false;
+    if (uMask < 1.5) masked = kj > qi;
+    else if (uMask < 2.5) masked = kj > qi || (qi - kj) >= uMaskParam;
+    else if (uMask < 3.5) masked = floor(qi / max(uMaskParam, 1.0)) != floor(kj / max(uMaskParam, 1.0));
+    else if (uMask < 4.5) masked = !(qi < uMaskParam && kj < uMaskParam) && kj > qi;
+    if (masked) {
+      float hatch = step(0.5, fract((vUv.x - vUv.y) * cells.x * 2.5));
+      col = mix(vec3(0.89, 0.90, 0.93), vec3(0.80, 0.82, 0.86), hatch * smoothstep(4.0, 10.0, pxMin));
     }
   }
 
-  // Zoom-adaptive multi-scale 1 / 16 / 256 grid dividers (bbycroft/llm-viz blockRender.ts)
-  vec2 block16 = cellCoord / 16.0;
-  vec2 pxPer16 = 1.0 / max(fwidth(block16), vec2(0.0001));
-  float strength16 = min(pxPer16.x, pxPer16.y);
-  vec3 col16 = vec3(0.025, 0.04, 0.08);
-  vec3 col256 = vec3(0.95, 0.16, 0.01); // vivid #f97316 orange in linear space
-  if (strength16 < 2.0) {
-    block16 /= 16.0;
-    pxPer16 = 1.0 / max(fwidth(block16), vec2(0.0001));
-    strength16 = min(pxPer16.x, pxPer16.y);
-    col16 = col256;
-    col256 = vec3(0.65, 0.08, 0.01);
+  // Progressive "being computed" fill: cells after the current front are not yet computed.
+  if (uFill > -0.5 && (front || topFace)) {
+    bool alongX = uFillAxis < 0.5;
+    if (alongX || front) {
+      float s = alongX ? vUv.x : 1.0 - vUv.y;
+      float n = alongX ? cells.x : cells.y;
+      float idx = floor(s * n);
+      float cur = floor(clamp(uFill, 0.0, 0.9999) * n);
+      if (idx > cur) col = mix(col, uBg * 0.96, 0.8);
+      else if (idx == cur) col = mix(col, vec3(1.0, 0.97, 0.80), 0.42);
+      else if (idx >= cur - 2.0) col = mix(col, vec3(1.0, 0.93, 0.62), 0.22 * (3.0 - (cur - idx)) / 3.0);
+    }
   }
-  float vis16 = smoothstep(2.0, 10.0, strength16);
-  float line1 = gridLine(cellCoord, fw, 1.0, 0.95) * lod1;
-  float line16 = gridLine(block16, 1.0 / max(pxPer16, vec2(0.0001)), 1.0, 1.35) * vis16;
-  float line256 = gridLine(block16, 1.0 / max(pxPer16, vec2(0.0001)), 16.0, 2.0);
 
-  col = mix(col, vec3(0.92, 0.96, 1.0), line1 * 0.48);
-  col = mix(col, col16, line16 * 0.68);
-  col = mix(col, col256, line256 * 0.96);
+  // Dependency bands (the row / column feeding the current output cell).
+  if (front) {
+    float bA = bandMask(uBandA, vUv, cells, fw);
+    float bB = bandMask(uBandB, vUv, cells, fw);
+    float bm = max(bA, bB);
+    col = mix(col, vec3(1.0, 0.84, 0.30), bm * 0.62);
+  }
 
-  // Crisp dark architectural outer rim border per face (#1e293b)
-  vec2 borderPx = min(vUv, 1.0 - vUv) * faceCells / fw;
-  float rim = 1.0 - smoothstep(0.85, 1.85, min(borderPx.x, borderPx.y));
-  vec3 rimColor = uIsSelected > 0.5
-    ? vec3(0.75, 0.22, 0.01)
-    : (uIsActive > 0.5 ? vec3(0.01, 0.25, 0.58) : vec3(0.02, 0.03, 0.06));
-  col = mix(col, rimColor, rim * (uIsSelected > 0.5 || uIsActive > 0.5 ? 0.96 : 0.82));
+  // Grid hierarchy: 1 / 16 / 256 cells (256 lines in orange), each level fading in by pixel density.
+  float vis1 = smoothstep(5.0, 11.0, pxMin);
+  float g1 = max(lineAt(cc.x, fw.x, 1.0), lineAt(cc.y, fw.y, 1.0)) * vis1;
+  float g16x = lineAt(cc.x, fw.x, 16.0) * step(16.5, cells.x) * smoothstep(2.5, 9.0, 16.0 / fw.x);
+  float g16y = lineAt(cc.y, fw.y, 16.0) * step(16.5, cells.y) * smoothstep(2.5, 9.0, 16.0 / fw.y);
+  float g256x = lineAt(cc.x, fw.x, 256.0) * step(256.5, cells.x) * smoothstep(2.0, 6.0, 256.0 / fw.x);
+  float g256y = lineAt(cc.y, fw.y, 256.0) * step(256.5, cells.y) * smoothstep(2.0, 6.0, 256.0 / fw.y);
+  col = mix(col, vec3(1.0), g1 * 0.24);
+  col = mix(col, vec3(1.0), max(g16x, g16y) * 0.36);
+  col = mix(col, vec3(1.0, 0.36, 0.06), max(g256x, g256y) * 0.85);
 
-  // Encode linear RGB -> sRGB for luminous light-studio readability matching MeshStandardMaterial
-  col = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));
+  // Focused output cell.
+  if (uFocusCell.z > 0.0 && front) {
+    vec2 tc = floor(clamp(vec2(uFocusCell.x, uFocusCell.y), 0.0, 0.9999) * cells) + 0.5;
+    vec2 p = vec2(vUv.x, 1.0 - vUv.y) * cells;
+    vec2 d = abs(p - tc);
+    vec2 hw = max(vec2(0.5), 2.2 * fw);
+    float m = (1.0 - smoothstep(hw.x, hw.x + fw.x, d.x)) * (1.0 - smoothstep(hw.y, hw.y + fw.y, d.y));
+    float ring = m * (1.0 - (1.0 - smoothstep(hw.x * 0.55, hw.x * 0.55 + fw.x, d.x)) * (1.0 - smoothstep(hw.y * 0.55, hw.y * 0.55 + fw.y, d.y)));
+    col = mix(col, vec3(1.0, 0.95, 0.70), m * uFocusCell.z);
+    col = mix(col, vec3(0.85, 0.25, 0.02), ring * uFocusCell.z);
+  }
 
-  // Opaque light-studio spotlight dimming toward #f8fafc (zero alpha depth-sorting glitches)
-  vec3 studioBg = vec3(0.973, 0.980, 0.988);
-  col = mix(col, studioBg, clamp(uDimMix, 0.0, 0.72));
+  // Face border hairline.
+  vec2 e = min(vUv, 1.0 - vUv) / max(fwidth(vUv), vec2(1e-5));
+  float rim = 1.0 - smoothstep(0.5, 1.5, min(e.x, e.y));
+  vec3 rimCol = mix(uDark * 0.5, vec3(0.95, 0.42, 0.04), uHighlight);
+  col = mix(col, rimCol, rim * (0.75 + 0.25 * uHighlight));
 
-  fragColor = vec4(col, 1.0);
+  col = mix(col, col * 1.08 + vec3(0.05, 0.04, 0.0), uHighlight * 0.55);
+
+  if (uGhost > 0.5) col = mix(col, uBg, 0.62);
+  col = mix(col, uBg, clamp(uDim, 0.0, 0.85));
+
+  fragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)), uOpacity);
 }
 `
 
-/**
- * Creates a razor-sharp WebGL2 GLSL3 ShaderMaterial using screen-space derivatives (fwidth)
- * for multi-scale 1 / 16 / 256-orange cellular grids and signed scalar values.
- */
-export function createTensorShaderMaterial(
-  reg: ResourceRegistry,
-  palette: RolePalette,
-  gridDims: [number, number, number],
-  opts?: {
-    seed?: number
-    preset?: DetailPreset
-    maskMode?: number
-  },
-): THREE.ShaderMaterial {
+export function createTensorMaterial(reg: ResourceRegistry, blk: AtlasBlock, detail: number): THREE.ShaderMaterial {
+  const style = ATLAS_COLORS[blk.role]
   const mat = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
-    vertexShader: TENSOR_VERTEX_SHADER,
-    fragmentShader: TENSOR_FRAGMENT_SHADER,
+    vertexShader: VERT,
+    fragmentShader: FRAG,
     transparent: false,
-    depthWrite: true,
     uniforms: {
-      uBaseColor: { value: new THREE.Color(palette.base) },
-      uDarkColor: { value: new THREE.Color(palette.dark) },
-      uPosColor: { value: new THREE.Color(palette.posScalar) },
-      uNegColor: { value: new THREE.Color(palette.negScalar) },
-      uGridDims: { value: new THREE.Vector3(gridDims[0], gridDims[1], gridDims[2]) },
-      uSeed: { value: opts?.seed ?? 1.0 },
-      uWaveRow: { value: 0.25 },
-      uIsActive: { value: 0.0 },
-      uIsSelected: { value: 0.0 },
-      uDimMix: { value: 0.0 },
-      uMaskMode: { value: opts?.maskMode ?? 0.0 },
-      uShowFineGrid: { value: (opts?.preset ?? 2) >= 2 ? 1.0 : 0.35 },
-      uTime: { value: 0.0 },
+      uColor: { value: new THREE.Color(style.base) },
+      uDark: { value: new THREE.Color(style.dark) },
+      uPos: { value: new THREE.Color(style.pos) },
+      uNeg: { value: new THREE.Color(style.neg) },
+      uBg: { value: new THREE.Color(STUDIO_BG) },
+      uCells: { value: new THREE.Vector3(blk.cx, blk.cy, blk.cz) },
+      uSeed: { value: blk.seed },
+      uHighlight: { value: 0 },
+      uDim: { value: 0 },
+      uFill: { value: -1 },
+      uFillAxis: { value: blk.tokenAxis === 'y' ? 1 : 0 },
+      uMask: { value: blk.mask ?? 0 },
+      uMaskParam: { value: blk.maskParam ?? 0 },
+      uBandA: { value: new THREE.Vector4(0, 0, 0, 0) },
+      uBandB: { value: new THREE.Vector4(0, 0, 0, 0) },
+      uFocusCell: { value: new THREE.Vector3(0, 0, 0) },
+      uDetail: { value: detail },
+      uGhost: { value: blk.ghost ? 1 : 0 },
+      uOpacity: { value: 1 },
     },
   })
   return reg.trackMat(mat)
 }
 
-function createTextTileTexture(
-  reg: ResourceRegistry,
-  title: string,
-  subtitle: string,
-  bgHex: string,
-  borderHex: string,
-  textHex = '#0f172a',
-  subHex = '#0369a1',
-): THREE.Texture | null {
-  const canvas = makeCanvas(256, 128)
-  if (!canvas) return null
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return null
+/* ------------------------------------------------------------------------------------------------
+ * Text, arrows and special renders
+ * ---------------------------------------------------------------------------------------------- */
 
-  ctx.fillStyle = bgHex
-  ctx.fillRect(0, 0, 256, 128)
+const SANS = 'Inter, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif'
+const MONO = 'ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace'
 
-  ctx.strokeStyle = borderHex
+function makeCanvas(w: number, h: number): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null
+  const c = document.createElement('canvas')
+  c.width = Math.max(2, Math.ceil(w))
+  c.height = Math.max(2, Math.ceil(h))
+  return c
+}
+
+function finishTexture(reg: ResourceRegistry, canvas: HTMLCanvasElement): THREE.CanvasTexture {
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.colorSpace = THREE.SRGBColorSpace
+  tex.anisotropy = 8
+  tex.generateMipmaps = true
+  tex.minFilter = THREE.LinearMipmapLinearFilter
+  tex.magFilter = THREE.LinearFilter
+  return reg.trackTex(tex)
+}
+
+export interface TextPlaneOpts {
+  height: number
+  color?: string
+  bg?: string | null
+  border?: string | null
+  weight?: number
+  mono?: boolean
+  align?: 'left' | 'center' | 'right'
+}
+
+/** A crisp canvas-rendered text label lying in the XY plane (faces +Z). */
+export function createTextPlane(reg: ResourceRegistry, text: string, o: TextPlaneOpts): THREE.Mesh | null {
+  const fontPx = 72
+  const probe = makeCanvas(8, 8)
+  const pctx = probe?.getContext('2d')
+  if (!probe || !pctx) return null
+  const font = `${o.weight ?? 600} ${fontPx}px ${o.mono ? MONO : SANS}`
+  pctx.font = font
+  const tw = Math.ceil(pctx.measureText(text).width)
+  const padX = o.bg ? fontPx * 0.42 : fontPx * 0.08
+  const cw = tw + padX * 2
+  const ch = Math.round(fontPx * (o.bg ? 1.5 : 1.28))
+  const canvas = makeCanvas(cw, ch)
+  const ctx = canvas?.getContext('2d')
+  if (!canvas || !ctx) return null
+  if (o.bg) {
+    ctx.fillStyle = o.bg
+    ctx.beginPath()
+    ctx.roundRect(2, 2, canvas.width - 4, canvas.height - 4, fontPx * 0.26)
+    ctx.fill()
+    if (o.border) {
+      ctx.strokeStyle = o.border
+      ctx.lineWidth = 4
+      ctx.stroke()
+    }
+  }
+  ctx.font = font
+  ctx.fillStyle = o.color ?? '#0f172a'
+  ctx.textBaseline = 'middle'
+  ctx.textAlign = 'left'
+  ctx.fillText(text, padX, canvas.height / 2 + fontPx * 0.04)
+  const tex = finishTexture(reg, canvas)
+  const w = o.height * (canvas.width / canvas.height)
+  const geo = reg.trackGeo(new THREE.PlaneGeometry(w, o.height))
+  if (o.align === 'left' || o.align === undefined) geo.translate(w / 2, 0, 0)
+  else if (o.align === 'right') geo.translate(-w / 2, 0, 0)
+  const mat = reg.trackMat(
+    new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false }),
+  )
+  const mesh = new THREE.Mesh(geo, mat)
+  mesh.userData.worldH = o.height
+  mesh.userData.worldW = w
+  mesh.renderOrder = 5
+  return mesh
+}
+
+/** Name + shape tag (centered) placed above a tensor: [ name ] [1,024 x 128] */
+export function createTagPlane(reg: ResourceRegistry, name: string, shape: string, bg: string, height: number): THREE.Mesh | null {
+  const fontPx = 72
+  const probe = makeCanvas(8, 8)?.getContext('2d')
+  if (!probe) return null
+  const nameFont = `700 ${fontPx}px ${SANS}`
+  const shapeFont = `650 ${Math.round(fontPx * 0.78)}px ${MONO}`
+  probe.font = nameFont
+  const nw = Math.ceil(probe.measureText(name).width)
+  probe.font = shapeFont
+  const sw = shape ? Math.ceil(probe.measureText(shape).width) : 0
+  const pad = fontPx * 0.42
+  const gap = shape ? fontPx * 0.35 : 0
+  const pillW = nw + pad * 2
+  const cw = pillW + gap + (shape ? sw + pad * 1.4 : 0)
+  const ch = Math.round(fontPx * 1.5)
+  const canvas = makeCanvas(cw, ch)
+  const ctx = canvas?.getContext('2d')
+  if (!canvas || !ctx) return null
+  ctx.fillStyle = bg
+  ctx.beginPath()
+  ctx.roundRect(2, 2, pillW - 4, ch - 4, fontPx * 0.26)
+  ctx.fill()
+  ctx.font = nameFont
+  ctx.fillStyle = '#ffffff'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(name, pad, ch / 2 + fontPx * 0.04)
+  if (shape) {
+    ctx.fillStyle = 'rgba(255,255,255,0.94)'
+    ctx.beginPath()
+    ctx.roundRect(pillW + gap - 2, 6, sw + pad * 1.4, ch - 12, fontPx * 0.22)
+    ctx.fill()
+    ctx.strokeStyle = bg
+    ctx.lineWidth = 4
+    ctx.stroke()
+    ctx.font = shapeFont
+    ctx.fillStyle = '#1e293b'
+    ctx.fillText(shape, pillW + gap + pad * 0.7 - 2, ch / 2 + fontPx * 0.04)
+  }
+  const tex = finishTexture(reg, canvas)
+  const w = height * (canvas.width / canvas.height)
+  const geo = reg.trackGeo(new THREE.PlaneGeometry(w, height))
+  const mat = reg.trackMat(new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false }))
+  const mesh = new THREE.Mesh(geo, mat)
+  mesh.userData.worldH = height
+  mesh.renderOrder = 5
+  return mesh
+}
+
+/** Chunky translucent flow arrow lying in the XY plane (bbycroft style). */
+export function createArrowMesh(reg: ResourceRegistry, a: AtlasArrow): THREE.Mesh {
+  const dx = a.to[0] - a.from[0]
+  const dy = a.to[1] - a.from[1]
+  const len = Math.max(0.6, Math.hypot(dx, dy))
+  const w = a.width
+  const headLen = Math.min(len * 0.55, w * 1.5)
+  const shaft = len - headLen
+  const shape = new THREE.Shape()
+  shape.moveTo(0, -w * 0.28)
+  shape.lineTo(shaft, -w * 0.28)
+  shape.lineTo(shaft, -w * 0.75)
+  shape.lineTo(len, 0)
+  shape.lineTo(shaft, w * 0.75)
+  shape.lineTo(shaft, w * 0.28)
+  shape.lineTo(0, w * 0.28)
+  shape.closePath()
+  const geo = reg.trackGeo(new THREE.ShapeGeometry(shape))
+  const mat = reg.trackMat(
+    new THREE.MeshBasicMaterial({ color: a.color, transparent: true, opacity: 0.42, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }),
+  )
+  const mesh = new THREE.Mesh(geo, mat)
+  mesh.position.set(a.from[0], a.from[1], a.z)
+  mesh.rotation.z = Math.atan2(dy, dx)
+  mesh.renderOrder = 3
+  return mesh
+}
+
+export function createTokenRowTexture(reg: ResourceRegistry, tokens: Array<{ text: string; tokenId: number }>): THREE.Texture | null {
+  const cellW = 220
+  const n = Math.max(1, tokens.length)
+  const canvas = makeCanvas(cellW * n, 264)
+  const ctx = canvas?.getContext('2d')
+  if (!canvas || !ctx) return null
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, canvas.width, canvas.height)
+  tokens.forEach((t, i) => {
+    const x = i * cellW
+    ctx.fillStyle = i % 2 === 0 ? '#f8fafc' : '#eef2f7'
+    ctx.fillRect(x, 0, cellW, canvas.height)
+    ctx.strokeStyle = '#94a3b8'
+    ctx.lineWidth = 3
+    ctx.strokeRect(x + 1.5, 1.5, cellW - 3, canvas.height - 3)
+    const label = t.text.replace(/\s/g, '\u00b7') || '\u2205'
+    let size = 96
+    ctx.font = `700 ${size}px ${SANS}`
+    while (ctx.measureText(label).width > cellW - 24 && size > 30) {
+      size -= 6
+      ctx.font = `700 ${size}px ${SANS}`
+    }
+    ctx.fillStyle = '#0f172a'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(label, x + cellW / 2, 100)
+    ctx.font = `600 44px ${MONO}`
+    ctx.fillStyle = '#0369a1'
+    ctx.fillText(String(t.tokenId), x + cellW / 2, 205)
+  })
+  return finishTexture(reg, canvas)
+}
+
+export function createPredictionsTexture(reg: ResourceRegistry, preds: FlowPrediction[], title: string): THREE.Texture | null {
+  const list = preds.slice(0, 5)
+  const rows = Math.max(1, list.length)
+  const canvas = makeCanvas(1000, 150 + rows * 104)
+  const ctx = canvas?.getContext('2d')
+  if (!canvas || !ctx) return null
+  ctx.fillStyle = '#ffffff'
+  ctx.beginPath()
+  ctx.roundRect(3, 3, canvas.width - 6, canvas.height - 6, 28)
+  ctx.fill()
+  ctx.strokeStyle = '#334155'
   ctx.lineWidth = 5
-  ctx.strokeRect(3, 3, 250, 122)
-
-  ctx.fillStyle = textHex
-  ctx.font = 'bold 34px ui-monospace, SFMono-Regular, Menlo, monospace'
-  ctx.textAlign = 'center'
-  ctx.textBaseline = 'middle'
-  const cleanTitle = title.length > 10 ? `${title.slice(0, 9)}..` : title
-  ctx.fillText(cleanTitle, 128, 48)
-
-  if (subtitle) {
-    ctx.fillStyle = subHex
-    ctx.font = 'bold 20px ui-monospace, SFMono-Regular, Menlo, monospace'
-    ctx.fillText(subtitle, 128, 94)
-  }
-
-  const tex = new THREE.CanvasTexture(canvas)
-  tex.colorSpace = THREE.SRGBColorSpace
-  tex.anisotropy = 4
-  return reg.trackTex(tex)
-}
-
-function createSyntheticRgbPlaneTexture(
-  reg: ResourceRegistry,
-  channel: 'r' | 'g' | 'b',
-  rows: number,
-  cols: number,
-): THREE.Texture | null {
-  const size = 256
-  const canvas = makeCanvas(size, size)
-  if (!canvas) return null
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return null
-
-  const grad = ctx.createRadialGradient(108, 96, 16, 128, 128, 160)
-  if (channel === 'r') {
-    grad.addColorStop(0, '#fca5a5')
-    grad.addColorStop(0.55, '#ef4444')
-    grad.addColorStop(1, '#991b1b')
-  } else if (channel === 'g') {
-    grad.addColorStop(0, '#bbf7d0')
-    grad.addColorStop(0.55, '#22c55e')
-    grad.addColorStop(1, '#166534')
-  } else {
-    grad.addColorStop(0, '#bfdbfe')
-    grad.addColorStop(0.55, '#3b82f6')
-    grad.addColorStop(1, '#1e40af')
-  }
-  ctx.fillStyle = grad
-  ctx.fillRect(0, 0, size, size)
-
-  ctx.fillStyle = 'rgba(255,255,255,0.34)'
-  ctx.beginPath()
-  ctx.arc(178, 72, 26, 0, Math.PI * 2)
-  ctx.fill()
-  ctx.beginPath()
-  ctx.moveTo(0, 210)
-  ctx.lineTo(86, 118)
-  ctx.lineTo(154, 174)
-  ctx.lineTo(208, 134)
-  ctx.lineTo(256, 198)
-  ctx.lineTo(256, 256)
-  ctx.lineTo(0, 256)
-  ctx.closePath()
-  ctx.fill()
-
-  ctx.strokeStyle = 'rgba(15, 23, 42, 0.45)'
-  ctx.lineWidth = 1.5
-  const rCount = Math.max(2, Math.min(16, rows))
-  const cCount = Math.max(2, Math.min(16, cols))
-  ctx.beginPath()
-  for (let r = 1; r < rCount; r++) {
-    const y = (r / rCount) * size
-    ctx.moveTo(0, y)
-    ctx.lineTo(size, y)
-  }
-  for (let c = 1; c < cCount; c++) {
-    const x = (c / cCount) * size
-    ctx.moveTo(x, 0)
-    ctx.lineTo(x, size)
-  }
   ctx.stroke()
-
-  ctx.strokeStyle = '#1e293b'
-  ctx.lineWidth = 4
-  ctx.strokeRect(2, 2, size - 4, size - 4)
-
-  const tex = new THREE.CanvasTexture(canvas)
-  tex.colorSpace = THREE.SRGBColorSpace
-  return reg.trackTex(tex)
-}
-
-function attachInteractive(mesh: THREE.Object3D, nodeId: string, node: LayoutedNode | null): void {
-  mesh.userData = { nodeId, node }
-}
-
-function addWireframeEdges(
-  reg: ResourceRegistry,
-  parent: THREE.Object3D,
-  geo: THREE.BufferGeometry,
-  colorHex = '#1e293b',
-  opacity = 0.72,
-  dimmableList?: Array<{ mat: THREE.Material; baseOpacity: number }>,
-): THREE.LineSegments {
-  const edges = reg.trackGeo(new THREE.EdgesGeometry(geo))
-  const mat = reg.trackMat(
-    new THREE.LineBasicMaterial({
-      color: colorHex,
-      transparent: true,
-      opacity,
-    }),
-  )
-  dimmableList?.push({ mat, baseOpacity: opacity })
-  const seg = new THREE.LineSegments(edges, mat)
-  parent.add(seg)
-  return seg
-}
-
-function makeStandardMat(
-  reg: ResourceRegistry,
-  palette: RolePalette,
-  opts?: {
-    opacity?: number
-    roughness?: number
-    metalness?: number
-    emissiveIntensity?: number
-    dimmableList?: Array<{ mat: THREE.Material; baseOpacity: number }>
-  },
-): THREE.MeshStandardMaterial {
-  const opacity = opts?.opacity ?? 0.97
-  const mat = reg.trackMat(
-    new THREE.MeshStandardMaterial({
-      color: palette.base,
-      emissive: palette.emissive,
-      emissiveIntensity: opts?.emissiveIntensity ?? 0.12,
-      roughness: opts?.roughness ?? 0.42,
-      metalness: opts?.metalness ?? 0.12,
-      transparent: opacity < 0.99,
-      opacity,
-    }),
-  )
-  opts?.dimmableList?.push({ mat, baseOpacity: opacity })
-  return mat
-}
-
-/**
- * 1. Input Token Stream + Tokenizer Prism Gate
- */
-export function buildTokenStreamAndTokenizerModel(
-  reg: ResourceRegistry,
-  nodeId: string,
-  node: LayoutedNode | null,
-  tokens: TokenDisplayItem[],
-  width: number,
-  height: number,
-  depth: number,
-): SceneModelAnimHandle {
-  const group = new THREE.Group()
-  const interactiveMeshes: THREE.Object3D[] = []
-  const highlightMaterials: THREE.MeshStandardMaterial[] = []
-  const shaderMaterials: THREE.ShaderMaterial[] = []
-  const dimmableMaterials: Array<{ mat: THREE.Material; baseOpacity: number }> = []
-
-  const maxSlots = 8
-  const tileD = Math.max(0.7, depth * 0.36)
-  const tileH = Math.max(0.58, height * 0.44)
-  const baseTileW = Math.min(width * 0.22, (width * 0.92) / 5)
-
-  const tileMeshes: THREE.Mesh[] = []
-  const tileGeo = reg.trackGeo(new THREE.BoxGeometry(baseTileW, tileH, tileD))
-
-  for (let i = 0; i < maxSlots; i++) {
-    const mat = reg.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: '#ffffff',
-        map: null,
-        emissive: '#0284c7',
-        emissiveIntensity: 0.08,
-        roughness: 0.3,
-        metalness: 0.12,
-      }),
-    )
-    highlightMaterials.push(mat)
-    const mesh = new THREE.Mesh(tileGeo, mat)
-    attachInteractive(mesh, nodeId, node)
-    group.add(mesh)
-    interactiveMeshes.push(mesh)
-    tileMeshes.push(mesh)
-    addWireframeEdges(reg, mesh, tileGeo, '#1e293b', 0.78, dimmableMaterials)
-  }
-
-  const applyTokens = (nextTokens: TokenDisplayItem[]) => {
-    const shown = nextTokens.slice(0, maxSlots)
-    const count = Math.max(1, shown.length)
-    const tileW = Math.min(width * 0.22, (width * 0.92) / count)
-    const scaleX = tileW / baseTileW
-    const spacing = tileW * 1.12
-    const startX = -((count - 1) * spacing) / 2
-
-    tileMeshes.forEach((mesh, i) => {
-      const tok = shown[i]
-      if (!tok && !(i === 0 && shown.length === 0)) {
-        mesh.visible = false
-        return
-      }
-      const resolved = tok ?? { index: 0, text: 't0', tokenId: 100 }
-      const tx = startX + i * spacing
-      mesh.visible = true
-      mesh.scale.set(scaleX, 1, 1)
-      mesh.position.set(tx, -height * 0.34, 0)
-      const mat = mesh.material as THREE.MeshStandardMaterial
-      const oldMap = mat.map
-      if (oldMap) oldMap.dispose()
-      mat.map = createTextTileTexture(
-        reg,
-        resolved.text.trim() || `<${resolved.index}>`,
-        `#${resolved.tokenId}`,
-        '#ffffff',
-        '#0284c7',
-        '#0f172a',
-        '#0369a1',
-      )
-      mat.needsUpdate = true
-    })
-  }
-  applyTokens(tokens)
-
-  // Token rail track beneath incoming token cards
-  const railGeo = reg.trackGeo(new THREE.BoxGeometry(width * 0.96, 0.14, tileD * 1.35))
-  const railMat = createTensorShaderMaterial(reg, ROLE_PALETTES.tokenizer, [64, 4, 8], { seed: 2.3, preset: 2 })
-  shaderMaterials.push(railMat)
-  const railMesh = new THREE.Mesh(railGeo, railMat)
-  railMesh.position.set(0, -height * 0.58, 0)
-  addWireframeEdges(reg, railMesh, railGeo, '#1e293b', 0.75, dimmableMaterials)
-  group.add(railMesh)
-
-  // Tokenizer Prism Gate sitting just above the incoming token tiles
-  const gateGeo = reg.trackGeo(new THREE.CylinderGeometry(width * 0.42, width * 0.48, height * 0.28, 6))
-  const gateMat = createTensorShaderMaterial(reg, ROLE_PALETTES.tokenizer, [64, 16, 32], { seed: 4.1, preset: 2 })
-  shaderMaterials.push(gateMat)
-  const gateMesh = new THREE.Mesh(gateGeo, gateMat)
-  gateMesh.position.set(0, height * 0.22, 0)
-  attachInteractive(gateMesh, nodeId, node)
-  group.add(gateMesh)
-  interactiveMeshes.push(gateMesh)
-  addWireframeEdges(reg, gateMesh, gateGeo, '#1e293b', 0.75, dimmableMaterials)
-
-  // Glowing scan bar sweeping across the Tokenizer Prism Gate
-  const scanGeo = reg.trackGeo(new THREE.BoxGeometry(0.18, height * 0.4, tileD * 1.45))
-  const scanMat = reg.trackMat(
-    new THREE.MeshStandardMaterial({
-      color: '#0891b2',
-      emissive: '#06b6d4',
-      emissiveIntensity: 0.9,
-      transparent: true,
-      opacity: 0.9,
-    }),
-  )
-  dimmableMaterials.push({ mat: scanMat, baseOpacity: 0.9 })
-  const scanBar = new THREE.Mesh(scanGeo, scanMat)
-  scanBar.position.set(0, height * 0.22, 0)
-  group.add(scanBar)
-
-  return {
-    nodeId,
-    kind: 'tokens_io',
-    group,
-    interactiveMeshes,
-    highlightMaterials,
-    shaderMaterials,
-    dimmableMaterials,
-    updateTokens: applyTokens,
-    update: (elapsed, _speed, isActive, animKind) => {
-      const activeMode = isActive || animKind === 'tokens'
-      const span = Math.max(1.5, width * 0.42)
-      scanBar.position.x = Math.sin(elapsed * 2.4) * span
-      scanMat.emissiveIntensity = activeMode ? 1.3 : 0.45
-      tileMeshes.forEach((m, idx) => {
-        if (!m.visible) return
-        const phase = (elapsed * 1.4 - idx * 0.18) % 1
-        const slideZ = activeMode ? (1 - Math.abs(phase * 2 - 1)) * 0.55 - 0.2 : 0
-        const wave = Math.sin(elapsed * 3.5 - idx * 0.55)
-        m.position.y = -height * 0.34 + (activeMode ? Math.max(0, wave) * 0.28 : 0)
-        m.position.z = slideZ
-        const mat = m.material as THREE.MeshStandardMaterial
-        mat.emissiveIntensity = activeMode ? 0.18 + Math.max(0, wave) * 0.35 : 0.06
-      })
-    },
-  }
-}
-
-/**
- * 2. Embedding LUT Matrix Bed (GLSL3 1/16/256-orange shader) + Lookup Beams + Extruded Output Triad
- */
-export function buildEmbeddingLutBedModel(
-  reg: ResourceRegistry,
-  nodeId: string,
-  node: LayoutedNode | null,
-  tokens: TokenDisplayItem[],
-  width: number,
-  height: number,
-  depth: number,
-  preset: DetailPreset,
-  vocabSize?: number | null,
-  hiddenSize?: number,
-): SceneModelAnimHandle {
-  const group = new THREE.Group()
-  const interactiveMeshes: THREE.Object3D[] = []
-  const highlightMaterials: THREE.MeshStandardMaterial[] = []
-  const shaderMaterials: THREE.ShaderMaterial[] = []
-  const dimmableMaterials: Array<{ mat: THREE.Material; baseOpacity: number }> = []
-
-  const palette = ROLE_PALETTES.weights
-  const vCells = mapDimToShaderCells(vocabSize ?? 64000, 256, 512)
-  const hCells = mapDimToShaderCells(hiddenSize ?? 1024, 64, 384)
-  const sliceCount = 3
-  const sliceH = (height * 0.68) / sliceCount
-  const bedGeo = reg.trackGeo(new THREE.BoxGeometry(width, sliceH * 0.86, depth))
-
-  for (let s = 0; s < sliceCount; s++) {
-    const bedMat = createTensorShaderMaterial(reg, palette, [vCells, 64, hCells], {
-      seed: 11.7 + s * 3.1,
-      preset,
-    })
-    shaderMaterials.push(bedMat)
-    const bedMesh = new THREE.Mesh(bedGeo, bedMat)
-    bedMesh.position.y = -height * 0.34 + (s + 0.5) * sliceH
-    attachInteractive(bedMesh, nodeId, node)
-    group.add(bedMesh)
-    interactiveMeshes.push(bedMesh)
-    addWireframeEdges(reg, bedMesh, bedGeo, '#1e293b', 0.78, dimmableMaterials)
-  }
-
-  // Orthogonal [S, H] Embedded Activation Output Slab seated beside the LUT bed
-  const outActGeo = reg.trackGeo(new THREE.BoxGeometry(width * 0.58, height * 0.36, depth * 0.65))
-  const outActMat = createTensorShaderMaterial(reg, ROLE_PALETTES.activation, [hCells, Math.max(8, tokens.length * 2), 16], {
-    seed: 21.4,
-    preset,
-  })
-  shaderMaterials.push(outActMat)
-  const outActMesh = new THREE.Mesh(outActGeo, outActMat)
-  outActMesh.position.set(0, height * 0.56, depth * 0.16)
-  attachInteractive(outActMesh, nodeId, node)
-  addWireframeEdges(reg, outActMesh, outActGeo, '#1e293b', 0.78, dimmableMaterials)
-  group.add(outActMesh)
-  interactiveMeshes.push(outActMesh)
-
-  const rowBars: THREE.Mesh[] = []
-  const extrudedVecs: THREE.Mesh[] = []
-  const lookupBeams: THREE.Mesh[] = []
-  const rowCount = 6
-  const rowGeo = reg.trackGeo(new THREE.BoxGeometry(width * 0.96, height * 0.09, depth * 1.05))
-  const vecGeo = reg.trackGeo(new THREE.BoxGeometry(width * 0.11, 1, depth * 0.44))
-  const beamGeo = reg.trackGeo(new THREE.CylinderGeometry(0.05, 0.05, height * 0.85, 8))
-
-  for (let i = 0; i < rowCount; i++) {
-    const mat = reg.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: '#0284c7',
-        emissive: '#0ea5e9',
-        emissiveIntensity: 0.55,
-        transparent: true,
-        opacity: 0.92,
-      }),
-    )
-    dimmableMaterials.push({ mat, baseOpacity: 0.92 })
-    const bar = new THREE.Mesh(rowGeo, mat)
-    bar.visible = i < tokens.length
-    group.add(bar)
-    rowBars.push(bar)
-
-    const vMat = reg.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: '#10b981',
-        emissive: '#059669',
-        emissiveIntensity: 0.45,
-        transparent: true,
-        opacity: 0.94,
-      }),
-    )
-    dimmableMaterials.push({ mat: vMat, baseOpacity: 0.94 })
-    const vecMesh = new THREE.Mesh(vecGeo, vMat)
-    vecMesh.visible = i < tokens.length
-    addWireframeEdges(reg, vecMesh, vecGeo, '#1e293b', 0.65, dimmableMaterials)
-    group.add(vecMesh)
-    extrudedVecs.push(vecMesh)
-
-    const bMat = reg.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: '#06b6d4',
-        emissive: '#0891b2',
-        emissiveIntensity: 0.7,
-        transparent: true,
-        opacity: 0.68,
-      }),
-    )
-    dimmableMaterials.push({ mat: bMat, baseOpacity: 0.68 })
-    const beam = new THREE.Mesh(beamGeo, bMat)
-    beam.visible = i < tokens.length
-    group.add(beam)
-    lookupBeams.push(beam)
-  }
-
-  const placeRows = (toks: TokenDisplayItem[]) => {
-    const active = toks.slice(0, rowCount)
-    const count = Math.max(1, active.length)
-    rowBars.forEach((bar, i) => {
-      const tok = active[i]
-      const vec = extrudedVecs[i]
-      const beam = lookupBeams[i]
-      if (!tok) {
-        bar.visible = false
-        vec.visible = false
-        beam.visible = false
-        return
-      }
-      bar.visible = true
-      vec.visible = true
-      beam.visible = true
-      const slot = ((tok.tokenId % 11) / 10) - 0.5
-      bar.position.set(0, slot * height * 0.52, 0)
-      const vx = -width * 0.34 + (i / Math.max(1, count - 1)) * width * 0.68
-      vec.position.set(vx, height * 0.36, -depth * 0.25)
-      beam.position.set(vx, -height * 0.55, 0)
-    })
-  }
-  placeRows(tokens)
-
-  return {
-    nodeId,
-    kind: 'embedding',
-    group,
-    interactiveMeshes,
-    highlightMaterials,
-    shaderMaterials,
-    dimmableMaterials,
-    updateEmbedRows: placeRows,
-    update: (elapsed, _speed, isActive, animKind) => {
-      const activeMode = isActive || animKind === 'embed'
-      rowBars.forEach((bar, i) => {
-        if (!bar.visible) return
-        const mat = bar.material as THREE.MeshStandardMaterial
-        const pulse = 0.5 + 0.5 * Math.sin(elapsed * 4.2 - i * 0.7)
-        mat.emissiveIntensity = activeMode ? 0.45 + pulse * 0.75 : 0.16
-
-        const vec = extrudedVecs[i]
-        const hScale = activeMode ? 0.36 + pulse * 0.48 : 0.22
-        vec.scale.y = hScale
-        vec.position.y = height * 0.26 + hScale * 0.5
-
-        const beam = lookupBeams[i]
-        const bMat = beam.material as THREE.MeshStandardMaterial
-        bMat.opacity = activeMode ? 0.35 + pulse * 0.55 : 0.12
-      })
-    },
-  }
-}
-
-/**
- * 3. Vision RGB Image Planes + Sliding Conv2d/3d Patchify Kernel
- */
-export function buildVisionImagePatchifyModel(
-  reg: ResourceRegistry,
-  nodeId: string,
-  node: LayoutedNode | null,
-  visionGrid: VisionGridDisplay,
-  width: number,
-  height: number,
-  depth: number,
-  isPatchEmbed: boolean,
-): SceneModelAnimHandle {
-  const group = new THREE.Group()
-  const interactiveMeshes: THREE.Object3D[] = []
-  const highlightMaterials: THREE.MeshStandardMaterial[] = []
-  const shaderMaterials: THREE.ShaderMaterial[] = []
-  const dimmableMaterials: Array<{ mat: THREE.Material; baseOpacity: number }> = []
-
-  const planeW = Math.max(width * 0.82, 4.2)
-  const planeH = Math.max(height * 1.45, 3.6)
-  const channels: Array<'r' | 'g' | 'b'> = ['r', 'g', 'b']
-  const planeGeo = reg.trackGeo(new THREE.PlaneGeometry(planeW, planeH))
-  const planeMaterials: Array<{ ch: 'r' | 'g' | 'b'; mat: THREE.MeshStandardMaterial }> = []
-
-  channels.forEach((ch, idx) => {
-    const tex = createSyntheticRgbPlaneTexture(reg, ch, visionGrid.rows, visionGrid.cols)
-    const mat = reg.trackMat(
-      new THREE.MeshStandardMaterial({
-        map: tex,
-        transparent: true,
-        opacity: 0.82,
-        side: THREE.DoubleSide,
-        roughness: 0.4,
-        emissive: ch === 'r' ? '#b91c1c' : ch === 'g' ? '#15803d' : '#1d4ed8',
-        emissiveIntensity: 0.1,
-      }),
-    )
-    highlightMaterials.push(mat)
-    dimmableMaterials.push({ mat, baseOpacity: 0.82 })
-    planeMaterials.push({ ch, mat })
-    const plane = new THREE.Mesh(planeGeo, mat)
-    plane.position.set(0, 0, (idx - 1) * Math.max(0.32, depth * 0.14))
-    attachInteractive(plane, nodeId, node)
-    group.add(plane)
-    interactiveMeshes.push(plane)
-  })
-
-  let gridCols = Math.max(2, Math.min(12, visionGrid.cols))
-  let gridRows = Math.max(2, Math.min(12, visionGrid.rows))
-  const baseCellW = planeW / gridCols
-  const baseCellH = planeH / gridRows
-  let cellW = baseCellW
-  let cellH = baseCellH
-  const kernelDepth = Math.max(1.0, depth * 0.55)
-  const kernelGeo = reg.trackGeo(new THREE.BoxGeometry(baseCellW * 1.06, baseCellH * 1.06, kernelDepth))
-  const kernelMat = reg.trackMat(
-    new THREE.MeshStandardMaterial({
-      color: '#9333ea',
-      emissive: '#7e22ce',
-      emissiveIntensity: 0.65,
-      transparent: true,
-      opacity: 0.34,
-    }),
-  )
-  dimmableMaterials.push({ mat: kernelMat, baseOpacity: 0.34 })
-  const kernelMesh = new THREE.Mesh(kernelGeo, kernelMat)
-  addWireframeEdges(reg, kernelMesh, kernelGeo, '#581c87', 0.95, dimmableMaterials)
-  group.add(kernelMesh)
-
-  const extrudedPatches: THREE.Mesh[] = []
-  if (isPatchEmbed) {
-    const tileGeo = reg.trackGeo(new THREE.BoxGeometry(baseCellW * 0.78, baseCellH * 0.78, 0.45))
-    for (let i = 0; i < 6; i++) {
-      const pMat = createTensorShaderMaterial(reg, ROLE_PALETTES.vision, [16, 16, 8], {
-        seed: 31 + i * 2.5,
-        preset: 3,
-      })
-      shaderMaterials.push(pMat)
-      const pMesh = new THREE.Mesh(tileGeo, pMat)
-      pMesh.position.set(-planeW * 0.38 + i * (planeW * 0.15), planeH * 0.56, 0.55)
-      attachInteractive(pMesh, nodeId, node)
-      addWireframeEdges(reg, pMesh, tileGeo, '#1e293b', 0.72, dimmableMaterials)
-      group.add(pMesh)
-      interactiveMeshes.push(pMesh)
-      extrudedPatches.push(pMesh)
-    }
-  }
-
-  const applyVisionGrid = (nextGrid: VisionGridDisplay) => {
-    const nextCols = Math.max(2, Math.min(12, nextGrid.cols))
-    const nextRows = Math.max(2, Math.min(12, nextGrid.rows))
-    if (nextCols === gridCols && nextRows === gridRows) return
-    gridCols = nextCols
-    gridRows = nextRows
-    cellW = planeW / gridCols
-    cellH = planeH / gridRows
-    kernelMesh.scale.set(cellW / baseCellW, cellH / baseCellH, 1)
-    for (const { ch, mat } of planeMaterials) {
-      const oldMap = mat.map
-      if (oldMap) oldMap.dispose()
-      mat.map = createSyntheticRgbPlaneTexture(reg, ch, nextGrid.rows, nextGrid.cols)
-      mat.needsUpdate = true
-    }
-  }
-
-  return {
-    nodeId,
-    kind: isPatchEmbed ? 'patch_embed' : 'image_input',
-    group,
-    interactiveMeshes,
-    highlightMaterials,
-    shaderMaterials,
-    dimmableMaterials,
-    updateVisionGrid: applyVisionGrid,
-    update: (elapsed, speed, isActive, animKind) => {
-      const activeMode = isActive || animKind === 'patchify'
-      const totalCells = gridRows * gridCols
-      const cellFloat = (elapsed * 2.2 * Math.max(0.4, speed)) % totalCells
-      const idx = Math.floor(cellFloat)
-      const r = Math.floor(idx / gridCols)
-      const c = idx % gridCols
-      const x = -planeW / 2 + (c + 0.5) * cellW
-      const y = planeH / 2 - (r + 0.5) * cellH
-      kernelMesh.position.set(x, y, 0.15)
-      kernelMat.emissiveIntensity = activeMode ? 0.95 : 0.35
-      extrudedPatches.forEach((p, i) => {
-        const pulse = 0.5 + 0.5 * Math.sin(elapsed * 4 - i * 0.6)
-        p.position.z = 0.55 + (activeMode ? pulse * 0.48 : 0)
-      })
-    },
-  }
-}
-
-/**
- * 4. [CLS] + Register Crystal Octahedrons
- */
-export function buildClsRegisterCrystalModel(
-  reg: ResourceRegistry,
-  nodeId: string,
-  node: LayoutedNode | null,
-  hasCls: boolean,
-  numRegisters: number,
-  width: number,
-  height: number,
-): SceneModelAnimHandle {
-  const group = new THREE.Group()
-  const interactiveMeshes: THREE.Object3D[] = []
-  const highlightMaterials: THREE.MeshStandardMaterial[] = []
-  const dimmableMaterials: Array<{ mat: THREE.Material; baseOpacity: number }> = []
-  const crystals: THREE.Mesh[] = []
-
-  const total = (hasCls ? 1 : 0) + Math.min(4, numRegisters)
-  const count = Math.max(1, total)
-  const radius = Math.max(0.42, Math.min(0.85, height * 0.45))
-  const geo = reg.trackGeo(new THREE.OctahedronGeometry(radius, 0))
-  const span = Math.min(width * 0.7, count * radius * 2.6)
-
-  for (let i = 0; i < count; i++) {
-    const isCls = hasCls && i === 0
-    const mat = reg.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: isCls ? '#f59e0b' : '#8b5cf6',
-        emissive: isCls ? '#d97706' : '#6d28d9',
-        emissiveIntensity: 0.28,
-        roughness: 0.22,
-        metalness: 0.38,
-      }),
-    )
-    highlightMaterials.push(mat)
-    const mesh = new THREE.Mesh(geo, mat)
-    const x = count === 1 ? 0 : -span / 2 + (i / (count - 1)) * span
-    mesh.position.set(x, 0, 0)
-    attachInteractive(mesh, nodeId, node)
-    group.add(mesh)
-    interactiveMeshes.push(mesh)
-    crystals.push(mesh)
-    addWireframeEdges(reg, mesh, geo, '#1e293b', 0.78, dimmableMaterials)
-  }
-
-  return {
-    nodeId,
-    kind: 'vision_cls_reg',
-    group,
-    interactiveMeshes,
-    highlightMaterials,
-    dimmableMaterials,
-    update: (elapsed, _speed, isActive, animKind) => {
-      const activeMode = isActive || animKind === 'patchify'
-      crystals.forEach((c, idx) => {
-        c.rotation.y = elapsed * (activeMode ? 2.1 : 0.7) + idx * 0.8
-        c.position.y = Math.sin(elapsed * 2.5 + idx) * (activeMode ? 0.22 : 0.06)
-      })
-    },
-  }
-}
-
-/**
- * 5. RoPE / 2D RoPE / M-RoPE Helical Phase Rings + Multi-Frequency Rotating Vector Arrows
- */
-export function buildRopeHelixModel(
-  reg: ResourceRegistry,
-  nodeId: string,
-  node: LayoutedNode | null,
-  variant: 'rope' | 'rope_2d' | 'mrope',
-  width: number,
-  height: number,
-): SceneModelAnimHandle {
-  const group = new THREE.Group()
-  const interactiveMeshes: THREE.Object3D[] = []
-  const highlightMaterials: THREE.MeshStandardMaterial[] = []
-  const dimmableMaterials: Array<{ mat: THREE.Material; baseOpacity: number }> = []
-  const rings: THREE.Mesh[] = []
-  const vectorPivots: THREE.Group[] = []
-
-  const ringCount = variant === 'mrope' ? 3 : variant === 'rope_2d' ? 2 : 1
-  const ringColors = ['#0284c7', '#db2777', '#d97706']
-  const radius = Math.max(0.85, Math.min(1.65, Math.max(height * 0.72, width * 0.16)))
-  const torusGeo = reg.trackGeo(new THREE.TorusGeometry(radius, 0.11, 14, 48))
-  const shaftGeo = reg.trackGeo(new THREE.CylinderGeometry(0.045, 0.045, radius * 0.85, 8))
-  const tipGeo = reg.trackGeo(new THREE.ConeGeometry(0.13, 0.28, 10))
-
-  for (let i = 0; i < ringCount; i++) {
-    const mat = reg.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: ringColors[i],
-        emissive: ringColors[i],
-        emissiveIntensity: 0.25,
-        roughness: 0.25,
-        metalness: 0.35,
-      }),
-    )
-    highlightMaterials.push(mat)
-    const ring = new THREE.Mesh(torusGeo, mat)
-    if (ringCount === 3) {
-      if (i === 0) ring.rotation.set(Math.PI / 2, 0, 0)
-      else if (i === 1) ring.rotation.set(0, Math.PI / 4, Math.PI / 2)
-      else ring.rotation.set(Math.PI / 4, Math.PI / 3, 0)
-    } else if (ringCount === 2) {
-      ring.rotation.set(i === 0 ? Math.PI / 2 : 0, i === 1 ? Math.PI / 2 : 0, 0)
-    } else {
-      ring.rotation.set(Math.PI / 2.4, 0, 0)
-    }
-    attachInteractive(ring, nodeId, node)
-    group.add(ring)
-    interactiveMeshes.push(ring)
-    rings.push(ring)
-
-    const pivot = new THREE.Group()
-    const arrowMat = reg.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: ringColors[i],
-        emissive: ringColors[i],
-        emissiveIntensity: 0.45,
-      }),
-    )
-    const shaft = new THREE.Mesh(shaftGeo, arrowMat)
-    shaft.position.y = radius * 0.42
-    const tip = new THREE.Mesh(tipGeo, arrowMat)
-    tip.position.y = radius * 0.88
-    pivot.add(shaft, tip)
-    ring.add(pivot)
-    vectorPivots.push(pivot)
-  }
-
-  const helixPts: THREE.Vector3[] = []
-  const turns = 2.5
-  for (let i = 0; i <= 36; i++) {
-    const t = i / 36
-    const ang = t * Math.PI * 2 * turns
-    helixPts.push(new THREE.Vector3(Math.cos(ang) * radius * 0.45, (t - 0.5) * radius * 1.9, Math.sin(ang) * radius * 0.45))
-  }
-  const helixCurve = new THREE.CatmullRomCurve3(helixPts)
-  const helixGeo = reg.trackGeo(new THREE.TubeGeometry(helixCurve, 40, 0.08, 8, false))
-  const helixMat = reg.trackMat(
-    new THREE.MeshStandardMaterial({
-      color: '#0ea5e9',
-      emissive: '#0284c7',
-      emissiveIntensity: 0.35,
-    }),
-  )
-  const helixMesh = new THREE.Mesh(helixGeo, helixMat)
-  attachInteractive(helixMesh, nodeId, node)
-  group.add(helixMesh)
-  interactiveMeshes.push(helixMesh)
-
-  return {
-    nodeId,
-    kind: variant,
-    group,
-    interactiveMeshes,
-    highlightMaterials,
-    dimmableMaterials,
-    update: (elapsed, _speed, isActive, animKind) => {
-      const activeMode = isActive || animKind === 'rope'
-      const baseRate = activeMode ? 2.2 : 0.65
-      const freqMults = [1.0, 1.85, 2.75]
-      rings.forEach((r, idx) => {
-        const mat = r.material as THREE.MeshStandardMaterial
-        mat.emissiveIntensity = activeMode ? 0.55 : 0.16
-        const pivot = vectorPivots[idx]
-        if (pivot) {
-          pivot.rotation.z = elapsed * baseRate * freqMults[idx % freqMults.length] * (idx % 2 === 0 ? 1 : -1) + idx * 1.1
-        }
-      })
-      helixMesh.rotation.y = elapsed * baseRate * 0.85
-    },
-  }
-}
-
-/**
- * 6. Parallel Per-Head Z-Stacked [S, d_head] Attention Planes + GQA Grouping Conduits
- */
-export function buildAttentionHeadFanoutModel(
-  reg: ResourceRegistry,
-  nodeId: string,
-  node: LayoutedNode | null,
-  numHeads: number,
-  numKvHeads: number,
-  isKvProj: boolean,
-  width: number,
-  height: number,
-  depth: number,
-  preset: DetailPreset,
-  headDim = 64,
-  seqLen = 8,
-): SceneModelAnimHandle {
-  const group = new THREE.Group()
-  const interactiveMeshes: THREE.Object3D[] = []
-  const highlightMaterials: THREE.MeshStandardMaterial[] = []
-  const shaderMaterials: THREE.ShaderMaterial[] = []
-  const dimmableMaterials: Array<{ mat: THREE.Material; baseOpacity: number }> = []
-
-  const qSlices = Math.min(8, Math.max(1, numHeads))
-  const kvSlices = Math.max(1, Math.round((qSlices * Math.min(numHeads, numKvHeads)) / Math.max(1, numHeads)))
-  const slices = isKvProj ? kvSlices : qSlices
-
-  const palette = ROLE_PALETTES.weights
-  const dCells = mapDimToShaderCells(headDim, 32, 128)
-  const sCells = Math.max(8, Math.min(64, seqLen * 2))
-  const sliceDepth = Math.max(0.28, (depth / slices) * 0.68)
-  const sliceGeo = reg.trackGeo(new THREE.BoxGeometry(width, height, sliceDepth))
-  const zSpan = Math.max(depth * 0.85, slices * sliceDepth * 1.35)
-
-  for (let i = 0; i < slices; i++) {
-    const mat = createTensorShaderMaterial(reg, palette, [dCells, sCells, 8], {
-      seed: 41.2 + i * 5.7,
-      preset,
-    })
-    shaderMaterials.push(mat)
-    const mesh = new THREE.Mesh(sliceGeo, mat)
-    const z = slices === 1 ? 0 : -zSpan / 2 + (i / (slices - 1)) * zSpan
-    mesh.position.set(0, 0, z)
-    attachInteractive(mesh, nodeId, node)
-    group.add(mesh)
-    interactiveMeshes.push(mesh)
-    addWireframeEdges(reg, mesh, sliceGeo, '#1e293b', 0.74, dimmableMaterials)
-  }
-
-  // Orthogonal [H, S, d_head] Activation Output Plane paired beside projection weight slices
-  const actSliceGeo = reg.trackGeo(new THREE.BoxGeometry(width * 0.42, height * 0.72, sliceDepth * 0.8))
-  const actPalette = ROLE_PALETTES.activation
-  for (let i = 0; i < slices; i++) {
-    const aMat = createTensorShaderMaterial(reg, actPalette, [dCells, sCells, 4], {
-      seed: 88.1 + i * 3.3,
-      preset,
-    })
-    shaderMaterials.push(aMat)
-    const aMesh = new THREE.Mesh(actSliceGeo, aMat)
-    const z = slices === 1 ? 0 : -zSpan / 2 + (i / (slices - 1)) * zSpan
-    aMesh.position.set(width * 0.78, 0, z)
-    attachInteractive(aMesh, nodeId, node)
-    addWireframeEdges(reg, aMesh, actSliceGeo, '#1e293b', 0.7, dimmableMaterials)
-    group.add(aMesh)
-    interactiveMeshes.push(aMesh)
-  }
-
-  // Simultaneous projection fan beams sweeping W_Q/K/V into Z-fanned head slices
-  const beamGeo = reg.trackGeo(new THREE.BoxGeometry(0.18, height * 1.18, zSpan + sliceDepth * 1.25))
-  const fanBeams: THREE.Mesh[] = []
-  const beamColors = ['#0284c7', '#2563eb', '#0891b2']
-  for (let b = 0; b < 3; b++) {
-    const beamMat = reg.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: beamColors[b],
-        emissive: beamColors[b],
-        emissiveIntensity: 0.75,
-        transparent: true,
-        opacity: 0.42,
-      }),
-    )
-    dimmableMaterials.push({ mat: beamMat, baseOpacity: 0.42 })
-    const bMesh = new THREE.Mesh(beamGeo, beamMat)
-    bMesh.visible = false
-    group.add(bMesh)
-    fanBeams.push(bMesh)
-  }
-
-  // GQA Grouping Tubes when H_kv < H_q
-  if (isKvProj && numKvHeads < numHeads && kvSlices < qSlices) {
-    const tubeMat = reg.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: '#0891b2',
-        emissive: '#06b6d4',
-        emissiveIntensity: 0.3,
-        transparent: true,
-        opacity: 0.85,
-      }),
-    )
-    dimmableMaterials.push({ mat: tubeMat, baseOpacity: 0.85 })
-    const groupSize = qSlices / kvSlices
-    for (let q = 0; q < qSlices; q++) {
-      const kvIdx = Math.min(kvSlices - 1, Math.floor(q / groupSize))
-      const zKv = kvSlices === 1 ? 0 : -zSpan / 2 + (kvIdx / (kvSlices - 1)) * zSpan
-      const zQ = qSlices === 1 ? 0 : -zSpan / 2 + (q / (qSlices - 1)) * zSpan
-      const curve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(0, height * 0.5, zKv),
-        new THREE.Vector3(-width * 0.14, height * 1.05, (zKv + zQ) * 0.5),
-        new THREE.Vector3(0, height * 1.55, zQ),
-      ])
-      const tubeGeo = reg.trackGeo(new THREE.TubeGeometry(curve, 14, 0.06, 6, false))
-      const tube = new THREE.Mesh(tubeGeo, tubeMat)
-      group.add(tube)
-    }
-  }
-
-  return {
-    nodeId,
-    kind: 'head_fanout',
-    group,
-    interactiveMeshes,
-    highlightMaterials,
-    shaderMaterials,
-    dimmableMaterials,
-    update: (elapsed, _speed, isActive, animKind) => {
-      const activeMode = isActive || animKind === 'qkv'
-      fanBeams.forEach((bMesh, bIdx) => {
-        bMesh.visible = activeMode
-        if (activeMode) {
-          bMesh.position.x = Math.sin(elapsed * 2.5 - bIdx * 1.1) * (width * 0.44)
-        }
-      })
-    },
-  }
-}
-
-/**
- * 7. Live 3D Q·K^T Softmax Heightfield Grid with Shader Mask Base + Query-Row Sweep + Sub-Cell Provenance
- */
-export function buildSoftmaxTerrainModel(
-  reg: ResourceRegistry,
-  nodeId: string,
-  node: LayoutedNode | null,
-  maskMode: MaskMode,
-  initialMatrix: AttentionMatrixDisplay | undefined,
-  width: number,
-  height: number,
-  depth: number,
-  opts?: {
-    rowLabels?: string[]
-    colLabels?: string[]
-    headDim?: number
-    slidingWindow?: number | null
-  },
-): SceneModelAnimHandle {
-  const group = new THREE.Group()
-  const interactiveMeshes: THREE.Object3D[] = []
-  const highlightMaterials: THREE.MeshStandardMaterial[] = []
-  const shaderMaterials: THREE.ShaderMaterial[] = []
-  const dimmableMaterials: Array<{ mat: THREE.Material; baseOpacity: number }> = []
-
-  const gridSize = Math.max(4, Math.min(10, initialMatrix?.size ?? 8))
-  const plateW = Math.max(width, 4.8)
-  const plateD = Math.max(depth, 4.8)
-  const cellW = (plateW * 0.88) / gridSize
-  const cellD = (plateD * 0.88) / gridSize
-  const baseY = -height * 0.35
-  const maxBarH = Math.max(2.2, height * 0.85)
-
-  const defaultLabels = Array.from({ length: gridSize }, (_, idx) => `t${idx}`)
-  const resolvedMask = initialMatrix?.mask ?? maskMode
-  const terrainMeta: SoftmaxTerrainMetadata = {
-    nodeId,
-    gridSize,
-    plateW,
-    plateD,
-    cellW,
-    cellD,
-    baseY,
-    maxBarH,
-    maskMode: resolvedMask,
-    headDim: opts?.headDim ?? 64,
-    slidingWindow: opts?.slidingWindow ?? null,
-    matrix: initialMatrix,
-    rowLabels: initialMatrix?.rowLabels ?? opts?.rowLabels ?? defaultLabels,
-    colLabels: initialMatrix?.colLabels ?? opts?.colLabels ?? defaultLabels,
-    cellWeights: Array.from({ length: gridSize }, () => Array(gridSize).fill(0)),
-  }
-  group.userData.softmaxTerrain = terrainMeta
-
-  const maskNum = resolvedMask === 'causal' ? 1.0 : resolvedMask === 'sliding_window' ? 2.0 : 0.0
-  const baseGeo = reg.trackGeo(new THREE.BoxGeometry(plateW, 0.32, plateD))
-  const baseMat = createTensorShaderMaterial(reg, ROLE_PALETTES.aggregate, [gridSize * 4, 8, gridSize * 4], {
-    seed: 55.3,
-    preset: 3,
-    maskMode: maskNum,
-  })
-  shaderMaterials.push(baseMat)
-  const baseMesh = new THREE.Mesh(baseGeo, baseMat)
-  baseMesh.position.set(0, baseY, 0)
-  attachInteractive(baseMesh, nodeId, node)
-  baseMesh.userData.softmaxTerrain = terrainMeta
-  group.add(baseMesh)
-  interactiveMeshes.push(baseMesh)
-  addWireframeEdges(reg, baseMesh, baseGeo, '#1e293b', 0.78, dimmableMaterials)
-
-  const unitBarGeo = reg.trackGeo(new THREE.BoxGeometry(cellW * 0.84, 1, cellD * 0.84))
-
-  const cellMeshes: THREE.Mesh[][] = []
-  for (let r = 0; r < gridSize; r++) {
-    const row: THREE.Mesh[] = []
-    for (let c = 0; c < gridSize; c++) {
-      const mat = reg.trackMat(
-        new THREE.MeshStandardMaterial({
-          color: '#f59e0b',
-          emissive: '#b45309',
-          emissiveIntensity: 0.2,
-          roughness: 0.32,
-          metalness: 0.12,
-        }),
-      )
-      const mesh = new THREE.Mesh(unitBarGeo, mat)
-      const x = -((gridSize - 1) * cellW) / 2 + c * cellW
-      const z = -((gridSize - 1) * cellD) / 2 + r * cellD
-      mesh.position.set(x, baseY + 0.16, z)
-      attachInteractive(mesh, nodeId, node)
-      mesh.userData.softmaxTerrain = terrainMeta
-      mesh.userData.softmaxCell = { r, c }
-      group.add(mesh)
-      interactiveMeshes.push(mesh)
-      row.push(mesh)
-    }
-    cellMeshes.push(row)
-  }
-
-  // Query row-by-row dependency highlight plane + laser sweep
-  const sweepGeo = reg.trackGeo(new THREE.BoxGeometry(plateW * 0.91, 0.16, cellD * 0.96))
-  const sweepMat = reg.trackMat(
-    new THREE.MeshBasicMaterial({
-      color: '#0284c7',
-      transparent: true,
-      opacity: 0.42,
-      depthWrite: false,
-    }),
-  )
-  const rowSweepBar = new THREE.Mesh(sweepGeo, sweepMat)
-  rowSweepBar.visible = false
-  group.add(rowSweepBar)
-
-  const laserGeo = reg.trackGeo(new THREE.BoxGeometry(plateW * 0.92, 0.08, 0.08))
-  const laserMat = reg.trackMat(
-    new THREE.MeshBasicMaterial({
-      color: '#06b6d4',
-      transparent: true,
-      opacity: 0.85,
-    }),
-  )
-  const queryLaser = new THREE.Mesh(laserGeo, laserMat)
-  queryLaser.visible = false
-  group.add(queryLaser)
-
-  // Weighted fiber beams streaming upward from active row cells toward Scores * V
-  const fiberGeo = reg.trackGeo(new THREE.CylinderGeometry(0.035, 0.035, maxBarH * 0.9, 6))
-  const fiberBeams: THREE.Mesh[] = []
-  for (let c = 0; c < gridSize; c++) {
-    const fMat = reg.trackMat(
-      new THREE.MeshBasicMaterial({
-        color: '#0ea5e9',
-        transparent: true,
-        opacity: 0.5,
-      }),
-    )
-    const fMesh = new THREE.Mesh(fiberGeo, fMat)
-    fMesh.visible = false
-    group.add(fMesh)
-    fiberBeams.push(fMesh)
-  }
-
-  // Sub-cell hover cursor + orthogonal row/column dependency crosshair
-  const cursorGeo = reg.trackGeo(new THREE.BoxGeometry(cellW * 0.98, 1, cellD * 0.98))
-  const cursorMat = reg.trackMat(
-    new THREE.MeshBasicMaterial({
-      color: '#0284c7',
-      transparent: true,
-      opacity: 0.28,
-      depthWrite: false,
-    }),
-  )
-  const hoverCursor = new THREE.Mesh(cursorGeo, cursorMat)
-  hoverCursor.visible = false
-  addWireframeEdges(reg, hoverCursor, cursorGeo, '#0369a1', 0.95)
-  group.add(hoverCursor)
-
-  const colGuideGeo = reg.trackGeo(new THREE.BoxGeometry(cellW * 0.96, 0.12, plateD * 0.9))
-  const colGuideMat = reg.trackMat(
-    new THREE.MeshBasicMaterial({
-      color: '#0ea5e9',
-      transparent: true,
-      opacity: 0.24,
-      depthWrite: false,
-    }),
-  )
-  const hoverColGuide = new THREE.Mesh(colGuideGeo, colGuideMat)
-  hoverColGuide.visible = false
-  group.add(hoverColGuide)
-
-  let hoveredCell: { r: number; c: number } | null = null
-
-  const positionCursor = (r: number, c: number) => {
-    const target = cellMeshes[r]?.[c]
-    if (!target) {
-      hoverCursor.visible = false
-      hoverColGuide.visible = false
-      return
-    }
-    const barH = Math.max(0.22, target.scale.y)
-    hoverCursor.visible = true
-    hoverCursor.scale.set(1, barH + 0.14, 1)
-    hoverCursor.position.set(target.position.x, baseY + 0.16 + (barH + 0.14) * 0.5, target.position.z)
-
-    hoverColGuide.visible = true
-    hoverColGuide.position.set(target.position.x, baseY + 0.22, 0)
-  }
-
-  let currentMatrix: AttentionMatrixDisplay | undefined = initialMatrix
-  const applyMatrix = (matrix: AttentionMatrixDisplay | undefined, activeRow = -1) => {
-    currentMatrix = matrix
-    terrainMeta.matrix = matrix
-    if (matrix?.mask) {
-      terrainMeta.maskMode = matrix.mask
-      baseMat.uniforms.uMaskMode.value = matrix.mask === 'causal' ? 1.0 : matrix.mask === 'sliding_window' ? 2.0 : 0.0
-    }
-    if (matrix?.rowLabels?.length) terrainMeta.rowLabels = matrix.rowLabels
-    if (matrix?.colLabels?.length) terrainMeta.colLabels = matrix.colLabels
-
-    if (activeRow >= 0 && activeRow < gridSize) {
-      const rz = -((gridSize - 1) * cellD) / 2 + activeRow * cellD
-      rowSweepBar.visible = true
-      rowSweepBar.position.set(0, baseY + 0.22, rz)
-      queryLaser.visible = true
-      queryLaser.position.set(0, baseY + 0.36, rz)
-    } else {
-      rowSweepBar.visible = false
-      queryLaser.visible = false
-    }
-
-    const matN = matrix?.weights?.length ?? 0
-    for (let r = 0; r < gridSize; r++) {
-      for (let c = 0; c < gridSize; c++) {
-        const mesh = cellMeshes[r][c]
-        const mat = mesh.material as THREE.MeshStandardMaterial
-        let w = 0
-        if (matN > 0) {
-          const mr = Math.min(matN - 1, Math.floor((r / gridSize) * matN))
-          const mc = Math.min(matN - 1, Math.floor((c / gridSize) * matN))
-          w = matrix!.weights[mr]?.[mc] ?? 0
-        } else {
-          let allowed = true
-          if (maskMode === 'causal') allowed = c <= r
-          else if (maskMode === 'sliding_window') allowed = c <= r && r - c <= 2
-          else if (maskMode === 'windowed_vision') allowed = Math.floor(r / 3) === Math.floor(c / 3)
-          else if (maskMode === 'prefix_bidirectional') allowed = (r < 2 && c < 2) || c <= r
-          if (allowed) {
-            w = Math.max(0.08, 1 - Math.abs(r - c) * 0.22)
-          }
-        }
-
-        const clamped = Math.max(0, Math.min(1, w))
-        terrainMeta.cellWeights[r][c] = clamped
-        const masked = clamped <= 0.0001
-        const isPulseRow = r === activeRow
-        const barH = masked ? 0.05 : (0.2 + clamped * maxBarH) * (isPulseRow ? 1.15 : 1.0)
-        mesh.scale.y = barH
-        mesh.position.y = baseY + 0.16 + barH * 0.5
-
-        if (masked) {
-          mat.color.set('#cbd5e1')
-          mat.emissive.set('#94a3b8')
-          mat.emissiveIntensity = 0.04
-        } else {
-          const heat = Math.min(1, clamped * 1.45)
-          mat.color.setRGB(0.12 + heat * 0.78, 0.72 - heat * 0.14, 0.56 - heat * 0.36)
-          mat.emissive.setRGB(0.08 + heat * 0.45, 0.32 + heat * 0.15, 0.18)
-          mat.emissiveIntensity = isPulseRow ? 0.85 : 0.18 + heat * 0.25
-        }
-
-        if (r === activeRow && fiberBeams[c]) {
-          const fBeam = fiberBeams[c]
-          if (masked || clamped < 0.04) {
-            fBeam.visible = false
-          } else {
-            fBeam.visible = true
-            fBeam.position.set(mesh.position.x, baseY + 0.16 + barH + maxBarH * 0.38, mesh.position.z)
-            fBeam.scale.set(0.7 + clamped * 0.9, 0.45 + clamped * 0.75, 0.7 + clamped * 0.9)
-            ;(fBeam.material as THREE.MeshBasicMaterial).opacity = 0.22 + clamped * 0.58
-          }
-        }
-      }
-    }
-    if (activeRow < 0) {
-      for (const fBeam of fiberBeams) fBeam.visible = false
-    }
-    if (hoveredCell) {
-      positionCursor(hoveredCell.r, hoveredCell.c)
-    }
-  }
-
-  applyMatrix(initialMatrix)
-
-  return {
-    nodeId,
-    kind: 'softmax_terrain',
-    group,
-    interactiveMeshes,
-    highlightMaterials,
-    shaderMaterials,
-    dimmableMaterials,
-    updateSoftmax: (matrix, pulseRow) => applyMatrix(matrix, pulseRow),
-    setHoverCell: (row, col) => {
-      hoveredCell = { r: row, c: col }
-      positionCursor(row, col)
-    },
-    clearHoverCell: () => {
-      hoveredCell = null
-      hoverCursor.visible = false
-      hoverColGuide.visible = false
-    },
-    update: (elapsed, _speed, isActive, animKind) => {
-      const activeMode = isActive || animKind === 'softmax'
-      const pulseRow = activeMode ? Math.floor((elapsed * 2.2) % gridSize) : -1
-      applyMatrix(currentMatrix, pulseRow)
-    },
-  }
-}
-
-/**
- * 8. MoE Router Manifold (GLSL3 Shader) & Multi-Bead Bezier Expert Conduits
- */
-export function buildMoeRouterManifoldModel(
-  reg: ResourceRegistry,
-  nodeId: string,
-  node: LayoutedNode | null,
-  numExperts: number,
-  expertsPerTok: number,
-  sharedExperts: number,
-  initialRouting: MoeRoutingDisplay | undefined,
-  width: number,
-  height: number,
-  depth: number,
-  preset: DetailPreset,
-): SceneModelAnimHandle {
-  const group = new THREE.Group()
-  const interactiveMeshes: THREE.Object3D[] = []
-  const highlightMaterials: THREE.MeshStandardMaterial[] = []
-  const shaderMaterials: THREE.ShaderMaterial[] = []
-  const dimmableMaterials: Array<{ mat: THREE.Material; baseOpacity: number }> = []
-
-  const shownExperts = Math.min(10, Math.max(4, numExperts))
-  const routerGeo = reg.trackGeo(new THREE.BoxGeometry(width * 0.86, height * 0.28, depth * 0.42))
-  const routerMat = createTensorShaderMaterial(reg, ROLE_PALETTES.aggregate, [shownExperts * 4, 16, 16], {
-    seed: 61.5,
-    preset,
-  })
-  shaderMaterials.push(routerMat)
-  const routerMesh = new THREE.Mesh(routerGeo, routerMat)
-  routerMesh.position.set(0, -height * 0.55, 0)
-  attachInteractive(routerMesh, nodeId, node)
-  group.add(routerMesh)
-  interactiveMeshes.push(routerMesh)
-  addWireframeEdges(reg, routerMesh, routerGeo, '#1e293b', 0.78, dimmableMaterials)
-
-  const expW = Math.max(0.55, (width * 0.92) / shownExperts * 0.72)
-  const expH = Math.max(1.1, height * 0.62)
-  const expD = Math.max(0.8, depth * 0.48)
-  const expGeo = reg.trackGeo(new THREE.BoxGeometry(expW, expH * 0.44, expD))
-  const expShaderMat = createTensorShaderMaterial(reg, ROLE_PALETTES.weights, [256, 64, 64], {
-    seed: 73.1,
-    preset,
-  })
-  shaderMaterials.push(expShaderMat)
-
-  const barGeo = reg.trackGeo(new THREE.BoxGeometry(expW * 0.5, 1, expW * 0.5))
-  const beadGeo = reg.trackGeo(new THREE.SphereGeometry(0.11, 10, 10))
-  const expertMeshes: THREE.Mesh[] = []
-  const expertTopMeshes: THREE.Mesh[] = []
-  const expertWireframes: THREE.LineSegments[] = []
-  const gateBars: THREE.Mesh[] = []
-  const conduitMeshes: THREE.Mesh[] = []
-  const conduitCurves: THREE.CubicBezierCurve3[] = []
-  const conduitBeads: Array<Array<{ mesh: THREE.Mesh; offset: number }>> = []
-  const activeFlags: boolean[] = Array(shownExperts).fill(false)
-  const span = Math.max(width * 0.96, shownExperts * expW * 1.38)
-
-  for (let i = 0; i < shownExperts; i++) {
-    const x = -span / 2 + (i / (shownExperts - 1)) * span
-    const z = ((i % 2) - 0.5) * depth * 0.38
-
-    const barMat = reg.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: '#d97706',
-        emissive: '#b45309',
-        emissiveIntensity: 0.25,
-      }),
-    )
-    const bar = new THREE.Mesh(barGeo, barMat)
-    bar.position.set(x * 0.72, -height * 0.35, 0)
-    group.add(bar)
-    gateBars.push(bar)
-
-    const inactiveMat = reg.trackMat(
-      new THREE.MeshBasicMaterial({
-        color: '#94a3b8',
-        wireframe: true,
-        transparent: true,
-        opacity: 0.24,
-      }),
-    )
-
-    const expMesh = new THREE.Mesh(expGeo, expShaderMat)
-    expMesh.position.set(x, height * 0.28, z)
-    expMesh.userData.activeMat = expShaderMat
-    expMesh.userData.inactiveMat = inactiveMat
-    attachInteractive(expMesh, nodeId, node)
-    group.add(expMesh)
-    interactiveMeshes.push(expMesh)
-    expertMeshes.push(expMesh)
-    const wire = addWireframeEdges(reg, expMesh, expGeo, '#1e293b', 0.78)
-    expertWireframes.push(wire)
-
-    const expTopMesh = new THREE.Mesh(expGeo, expShaderMat)
-    expTopMesh.position.set(x, height * 0.58, z)
-    attachInteractive(expTopMesh, nodeId, node)
-    addWireframeEdges(reg, expTopMesh, expGeo, '#1e293b', 0.78)
-    group.add(expTopMesh)
-    interactiveMeshes.push(expTopMesh)
-    expertTopMeshes.push(expTopMesh)
-
-    const curve = new THREE.CubicBezierCurve3(
-      new THREE.Vector3(x * 0.72, -height * 0.35, 0),
-      new THREE.Vector3(x * 0.78, 0, z * 0.4),
-      new THREE.Vector3(x * 0.96, height * 0.1, z * 0.8),
-      new THREE.Vector3(x, height * 0.28 - expH * 0.22, z),
-    )
-    conduitCurves.push(curve)
-    const tubeGeo = reg.trackGeo(new THREE.TubeGeometry(curve, 16, 0.06, 6, false))
-    const tubeMat = reg.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: '#d97706',
-        emissive: '#f59e0b',
-        emissiveIntensity: 0.35,
-        transparent: true,
-        opacity: 0.88,
-      }),
-    )
-    const tube = new THREE.Mesh(tubeGeo, tubeMat)
-    group.add(tube)
-    conduitMeshes.push(tube)
-
-    const beadsForExp: Array<{ mesh: THREE.Mesh; offset: number }> = []
-    for (let b = 0; b < 3; b++) {
-      const bMat = reg.trackMat(
-        new THREE.MeshStandardMaterial({
-          color: '#f59e0b',
-          emissive: '#d97706',
-          emissiveIntensity: 1.1,
-        }),
-      )
-      const bead = new THREE.Mesh(beadGeo, bMat)
-      bead.visible = false
-      group.add(bead)
-      beadsForExp.push({ mesh: bead, offset: b / 3 })
-    }
-    conduitBeads.push(beadsForExp)
-  }
-
-  if (sharedExperts > 0) {
-    const sharedGeo = reg.trackGeo(new THREE.BoxGeometry(expW * 1.4, expH * 0.9, expD * 1.1))
-    const sharedMat = createTensorShaderMaterial(reg, ROLE_PALETTES.activation, [256, 64, 64], {
-      seed: 91.4,
-      preset,
-    })
-    shaderMaterials.push(sharedMat)
-    const sharedMesh = new THREE.Mesh(sharedGeo, sharedMat)
-    sharedMesh.position.set(0, height * 0.46, depth * 0.65)
-    attachInteractive(sharedMesh, nodeId, node)
-    group.add(sharedMesh)
-    interactiveMeshes.push(sharedMesh)
-    addWireframeEdges(reg, sharedMesh, sharedGeo, '#1e293b', 0.85, dimmableMaterials)
-  }
-
-  const applyRouting = (routing: MoeRoutingDisplay | undefined) => {
-    const activeWeightMap = new Map<number, number>()
-    if (routing?.activeExperts?.length) {
-      routing.activeExperts.forEach((expIdx, k) => {
-        const slot = ((expIdx % shownExperts) + shownExperts) % shownExperts
-        const w = routing.gateWeights?.[k] ?? 0.65
-        activeWeightMap.set(slot, Math.max(activeWeightMap.get(slot) ?? 0, w))
-      })
-    } else {
-      for (let k = 0; k < Math.min(expertsPerTok, shownExperts); k++) {
-        activeWeightMap.set((k * 3 + 1) % shownExperts, 0.85)
-      }
-    }
-
-    for (let i = 0; i < shownExperts; i++) {
-      const isExpActive = activeWeightMap.has(i)
-      activeFlags[i] = isExpActive
-      const weight = isExpActive ? (activeWeightMap.get(i) ?? 0.75) : 0.04
-      const barH = (isExpActive ? 0.24 : 0.08) + Math.max(0.02, weight) * (height * 0.48)
-      gateBars[i].scale.y = barH
-      gateBars[i].position.y = -height * 0.4 + barH * 0.5
-
-      const expMesh = expertMeshes[i]
-      const cMat = conduitMeshes[i].material as THREE.MeshStandardMaterial
-      const wMat = expertWireframes[i].material as THREE.LineBasicMaterial
-
-      if (isExpActive) {
-        expMesh.material = expMesh.userData.activeMat as THREE.Material
-        cMat.opacity = 0.95
-        cMat.emissiveIntensity = 0.55
-        wMat.opacity = 0.88
-        expertTopMeshes[i].visible = true
-      } else {
-        expMesh.material = expMesh.userData.inactiveMat as THREE.Material
-        cMat.opacity = 0.16
-        cMat.emissiveIntensity = 0.02
-        wMat.opacity = 0.28
-        expertTopMeshes[i].visible = false
-      }
-    }
-  }
-  applyRouting(initialRouting)
-
-  return {
-    nodeId,
-    kind: 'moe_manifold',
-    group,
-    interactiveMeshes,
-    highlightMaterials,
-    shaderMaterials,
-    dimmableMaterials,
-    updateMoe: applyRouting,
-    update: (elapsed, speed, isActive, animKind) => {
-      const activeMode = isActive || animKind === 'moe'
-      conduitMeshes.forEach((tube, idx) => {
-        const mat = tube.material as THREE.MeshStandardMaterial
-        const expActive = activeFlags[idx]
-        if (expActive) {
-          const pulse = 0.5 + 0.5 * Math.sin(elapsed * 5 - idx)
-          mat.emissiveIntensity = activeMode ? 0.45 + pulse * 0.75 : 0.3
-        }
-        const beads = conduitBeads[idx]
-        const curve = conduitCurves[idx]
-        for (const b of beads) {
-          b.mesh.visible = expActive && activeMode
-          if (b.mesh.visible) {
-            const t = (elapsed * 0.85 * Math.max(0.5, speed) + b.offset) % 1
-            curve.getPointAt(t, b.mesh.position)
-          }
-        }
-      })
-    },
-  }
-}
-
-/**
- * 9. VLM 2x2 Spatial Merger Funnel with 4 Converging Patch Cubes
- */
-export function buildSpatialMergerFunnelModel(
-  reg: ResourceRegistry,
-  nodeId: string,
-  node: LayoutedNode | null,
-  mergeSize: number,
-  width: number,
-  height: number,
-  depth: number,
-  preset: DetailPreset,
-): SceneModelAnimHandle {
-  const group = new THREE.Group()
-  const interactiveMeshes: THREE.Object3D[] = []
-  const highlightMaterials: THREE.MeshStandardMaterial[] = []
-  const shaderMaterials: THREE.ShaderMaterial[] = []
-  const dimmableMaterials: Array<{ mat: THREE.Material; baseOpacity: number }> = []
-
-  const topR = Math.max(1.4, width * 0.42)
-  const botR = Math.max(0.65, width * 0.18)
-  const funnelGeo = reg.trackGeo(new THREE.CylinderGeometry(botR, topR, height * 0.9, 4))
-  const funnelMat = createTensorShaderMaterial(reg, ROLE_PALETTES.adapter, [64, 32, 64], {
-    seed: 103.5,
-    preset,
-  })
-  shaderMaterials.push(funnelMat)
-  const funnelMesh = new THREE.Mesh(funnelGeo, funnelMat)
-  funnelMesh.rotation.y = Math.PI / 4
-  attachInteractive(funnelMesh, nodeId, node)
-  group.add(funnelMesh)
-  interactiveMeshes.push(funnelMesh)
-  addWireframeEdges(reg, funnelMesh, funnelGeo, '#1e293b', 0.8, dimmableMaterials)
-
-  const count = Math.min(4, Math.max(2, mergeSize * mergeSize))
-  const pipeMat = reg.trackMat(
-    new THREE.MeshStandardMaterial({
-      color: '#db2777',
-      emissive: '#be185d',
-      emissiveIntensity: 0.35,
-      transparent: true,
-      opacity: 0.88,
-    }),
-  )
-  dimmableMaterials.push({ mat: pipeMat, baseOpacity: 0.88 })
-
-  const cubeGeo = reg.trackGeo(new THREE.BoxGeometry(0.32, 0.32, 0.32))
-  const cubeMat = reg.trackMat(
-    new THREE.MeshStandardMaterial({
-      color: '#a855f7',
-      emissive: '#7e22ce',
-      emissiveIntensity: 0.6,
-    }),
-  )
-  const patchCubes: Array<{ mesh: THREE.Mesh; curve: THREE.CatmullRomCurve3 }> = []
-
-  const corners = [
-    [-topR * 0.72, -topR * 0.45],
-    [topR * 0.72, -topR * 0.45],
-    [-topR * 0.72, topR * 0.45],
-    [topR * 0.72, topR * 0.45],
-  ]
-  for (let i = 0; i < count; i++) {
-    const [cx, cz] = corners[i % 4]
-    const curve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(cx, -height * 0.75, cz * (depth > 2 ? 1 : 0.6)),
-      new THREE.Vector3(cx * 0.45, -height * 0.15, cz * 0.4),
-      new THREE.Vector3(0, height * 0.45, 0),
-    ])
-    const tubeGeo = reg.trackGeo(new THREE.TubeGeometry(curve, 12, 0.08, 6, false))
-    group.add(new THREE.Mesh(tubeGeo, pipeMat))
-
-    const cube = new THREE.Mesh(cubeGeo, cubeMat)
-    addWireframeEdges(reg, cube, cubeGeo, '#1e293b', 0.75)
-    group.add(cube)
-    patchCubes.push({ mesh: cube, curve })
-  }
-
-  return {
-    nodeId,
-    kind: 'spatial_merge',
-    group,
-    interactiveMeshes,
-    highlightMaterials,
-    shaderMaterials,
-    dimmableMaterials,
-    update: (elapsed, speed, isActive, animKind) => {
-      const activeMode = isActive || animKind === 'merger'
-      pipeMat.emissiveIntensity = activeMode ? 0.55 + 0.4 * Math.sin(elapsed * 4.5) : 0.2
-      patchCubes.forEach((pc, idx) => {
-        pc.mesh.visible = activeMode
-        if (activeMode) {
-          const t = (elapsed * 0.75 * Math.max(0.5, speed) + idx * 0.08) % 1
-          pc.curve.getPointAt(t, pc.mesh.position)
-          pc.mesh.rotation.y = elapsed * 2 + idx
-        }
-      })
-    },
-  }
-}
-
-/**
- * 10. Precision (+) Add / Fusion / (x) Hadamard Ring Core
- */
-export function buildRingOpModel(
-  reg: ResourceRegistry,
-  nodeId: string,
-  node: LayoutedNode | null,
-  mode: 'add' | 'fusion' | 'hadamard',
-  radiusScale = 1.0,
-): SceneModelAnimHandle {
-  const group = new THREE.Group()
-  const interactiveMeshes: THREE.Object3D[] = []
-  const highlightMaterials: THREE.MeshStandardMaterial[] = []
-  const dimmableMaterials: Array<{ mat: THREE.Material; baseOpacity: number }> = []
-
-  const color = mode === 'fusion' ? '#db2777' : mode === 'hadamard' ? '#d97706' : '#059669'
-  const emissive = mode === 'fusion' ? '#be185d' : mode === 'hadamard' ? '#b45309' : '#047857'
-
-  const r = 0.78 * radiusScale
-  const ringGeo = reg.trackGeo(new THREE.TorusGeometry(r, 0.14 * radiusScale, 14, 36))
-  const mat = reg.trackMat(
-    new THREE.MeshStandardMaterial({
-      color,
-      emissive,
-      emissiveIntensity: 0.35,
-      roughness: 0.25,
-      metalness: 0.32,
-    }),
-  )
-  highlightMaterials.push(mat)
-  const ring = new THREE.Mesh(ringGeo, mat)
-  attachInteractive(ring, nodeId, node)
-  group.add(ring)
-  interactiveMeshes.push(ring)
-
-  const barGeo = reg.trackGeo(new THREE.BoxGeometry(r * 1.15, 0.14 * radiusScale, 0.14 * radiusScale))
-  const bar1 = new THREE.Mesh(barGeo, mat)
-  const bar2 = new THREE.Mesh(barGeo, mat)
-  bar2.rotation.z = Math.PI / 2
-  if (mode === 'hadamard') {
-    bar1.rotation.z = Math.PI / 4
-    bar2.rotation.z = -Math.PI / 4
-  }
-  attachInteractive(bar1, nodeId, node)
-  attachInteractive(bar2, nodeId, node)
-  group.add(bar1, bar2)
-  interactiveMeshes.push(bar1, bar2)
-
-  const pulseSpheres: THREE.Mesh[] = []
-  if (mode === 'hadamard') {
-    const toothGeo = reg.trackGeo(new THREE.BoxGeometry(0.18 * radiusScale, 0.26 * radiusScale, 0.22 * radiusScale))
-    for (let t = 0; t < 6; t++) {
-      const ang = (t / 6) * Math.PI * 2
-      const tooth = new THREE.Mesh(toothGeo, mat)
-      tooth.position.set(Math.cos(ang) * (r + 0.14 * radiusScale), Math.sin(ang) * (r + 0.14 * radiusScale), 0)
-      tooth.rotation.z = ang
-      group.add(tooth)
-    }
-    const sGeo = reg.trackGeo(new THREE.SphereGeometry(0.16 * radiusScale, 12, 12))
-    const sMat = reg.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: '#f59e0b',
-        emissive: '#d97706',
-        emissiveIntensity: 1.0,
-      }),
-    )
-    for (let i = 0; i < 2; i++) {
-      const s = new THREE.Mesh(sGeo, sMat)
-      s.visible = false
-      group.add(s)
-      pulseSpheres.push(s)
-    }
-  }
-
-  return {
-    nodeId,
-    kind: mode,
-    group,
-    interactiveMeshes,
-    highlightMaterials,
-    dimmableMaterials,
-    update: (elapsed, _speed, isActive, animKind) => {
-      const activeMode =
-        isActive ||
-        (mode === 'add' && animKind === 'residual') ||
-        (mode === 'fusion' && animKind === 'merger') ||
-        (mode === 'hadamard' && animKind === 'swiglu')
-      const pulse = 0.5 + 0.5 * Math.sin(elapsed * 4.0)
-      mat.emissiveIntensity = activeMode ? 0.55 + pulse * 0.6 : 0.18
-      if (mode === 'fusion' || mode === 'hadamard') {
-        group.rotation.y = elapsed * (activeMode ? 1.8 : 0.4)
-      }
-      if (mode === 'hadamard' && pulseSpheres.length === 2) {
-        const t = (elapsed * 1.4) % 1
-        const offset = (1 - t) * (r * 2.4)
-        pulseSpheres[0].visible = activeMode
-        pulseSpheres[1].visible = activeMode
-        pulseSpheres[0].position.set(-offset, 0, 0)
-        pulseSpheres[1].position.set(offset, 0, 0)
-      }
-    },
-  }
-}
-
-/**
- * 11. Norm gamma/beta & mu/sigma Gold Gauge Bars + Shader Aggregate Strip
- */
-export function buildNormStripModel(
-  reg: ResourceRegistry,
-  nodeId: string,
-  node: LayoutedNode | null,
-  width: number,
-  height: number,
-  depth: number,
-  preset: DetailPreset,
-  hiddenSize = 1024,
-): SceneModelAnimHandle {
-  const group = new THREE.Group()
-  const interactiveMeshes: THREE.Object3D[] = []
-  const highlightMaterials: THREE.MeshStandardMaterial[] = []
-  const shaderMaterials: THREE.ShaderMaterial[] = []
-  const dimmableMaterials: Array<{ mat: THREE.Material; baseOpacity: number }> = []
-
-  const hCells = mapDimToShaderCells(hiddenSize, 64, 384)
-  const slabGeo = reg.trackGeo(new THREE.BoxGeometry(width, height, depth))
-  const mat = createTensorShaderMaterial(reg, ROLE_PALETTES.aggregate, [hCells, 8, 16], {
-    seed: 121.3,
-    preset,
-  })
-  shaderMaterials.push(mat)
-  const slab = new THREE.Mesh(slabGeo, mat)
-  attachInteractive(slab, nodeId, node)
-  group.add(slab)
-  interactiveMeshes.push(slab)
-  addWireframeEdges(reg, slab, slabGeo, '#1e293b', 0.78, dimmableMaterials)
-
-  const gaugeBars: THREE.Mesh[] = []
-  const gaugeCount = 7
-  const gGeo = reg.trackGeo(new THREE.BoxGeometry(width * 0.065, 1, depth * 0.42))
-  for (let i = 0; i < gaugeCount; i++) {
-    const gMat = reg.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: '#f59e0b',
-        emissive: '#d97706',
-        emissiveIntensity: 0.45,
-      }),
-    )
-    const gMesh = new THREE.Mesh(gGeo, gMat)
-    gMesh.position.set(-width * 0.38 + (i / (gaugeCount - 1)) * width * 0.76, height * 0.65, depth * 0.2)
-    addWireframeEdges(reg, gMesh, gGeo, '#78350f', 0.65, dimmableMaterials)
-    group.add(gMesh)
-    gaugeBars.push(gMesh)
-  }
-
-  const normScanGeo = reg.trackGeo(new THREE.BoxGeometry(0.2, height * 1.4, depth * 1.15))
-  const normScanMat = reg.trackMat(
-    new THREE.MeshBasicMaterial({
-      color: '#d97706',
-      transparent: true,
-      opacity: 0.48,
-    }),
-  )
-  const normScanBar = new THREE.Mesh(normScanGeo, normScanMat)
-  normScanBar.visible = false
-  group.add(normScanBar)
-
-  let stripMesh: THREE.Mesh | null = null
-  if (preset >= 3) {
-    const stripGeo = reg.trackGeo(new THREE.BoxGeometry(width * 0.94, height * 0.34, depth * 0.45))
-    const stripMat = makeStandardMat(reg, ROLE_PALETTES.aggregate, { emissiveIntensity: 0.45 })
-    stripMat.color.set('#fbbf24')
-    stripMesh = new THREE.Mesh(stripGeo, stripMat)
-    stripMesh.position.set(0, height * 0.72, depth * 0.2)
-    addWireframeEdges(reg, stripMesh, stripGeo, '#78350f', 0.6, dimmableMaterials)
-    group.add(stripMesh)
-  }
-
-  return {
-    nodeId,
-    kind: 'norm',
-    group,
-    interactiveMeshes,
-    highlightMaterials,
-    shaderMaterials,
-    dimmableMaterials,
-    update: (elapsed, _speed, isActive, animKind) => {
-      const activeMode = isActive || animKind === 'norm'
-      normScanBar.visible = activeMode
-      if (activeMode) {
-        normScanBar.position.x = Math.sin(elapsed * 2.4) * (width * 0.42)
-      }
-      gaugeBars.forEach((g, idx) => {
-        const wave = 0.5 + 0.5 * Math.sin(elapsed * 4.2 - idx * 0.7)
-        const h = activeMode ? 0.3 + wave * 0.72 : 0.22
-        g.scale.y = h
-        g.position.y = height * 0.5 + h * 0.5
-        const gMat = g.material as THREE.MeshStandardMaterial
-        gMat.emissiveIntensity = activeMode ? 0.55 + wave * 0.65 : 0.16
-      })
-      if (stripMesh) {
-        const sMat = stripMesh.material as THREE.MeshStandardMaterial
-        sMat.emissiveIntensity = activeMode ? 0.75 : 0.22
-      }
-    },
-  }
-}
-
-/**
- * 12. Output Probability Bar Chart perched above lm_head / vision_head
- */
-export function buildOutputLogitHistogramModel(
-  reg: ResourceRegistry,
-  nodeId: string,
-  node: LayoutedNode | null,
-  predictions: PredictionDisplay[],
-  width: number,
-  height: number,
-  depth: number,
-): SceneModelAnimHandle {
-  const group = new THREE.Group()
-  const interactiveMeshes: THREE.Object3D[] = []
-  const highlightMaterials: THREE.MeshStandardMaterial[] = []
-  const dimmableMaterials: Array<{ mat: THREE.Material; baseOpacity: number }> = []
-
-  const maxBars = 6
-  const barW = (width * 0.85) / maxBars * 0.68
-  const barGeo = reg.trackGeo(new THREE.BoxGeometry(barW, 1, barW))
-  const span = width * 0.82
-  const maxBarH = Math.max(2.6, height * 1.9)
-
-  const bars: THREE.Mesh[] = []
-  const targetHeights: number[] = Array(maxBars).fill(1)
-  const labelSprites: THREE.Sprite[] = []
-
-  const crownGeo = reg.trackGeo(new THREE.OctahedronGeometry(barW * 0.42, 0))
-  const crownMat = reg.trackMat(
-    new THREE.MeshStandardMaterial({
-      color: '#10b981',
-      emissive: '#059669',
-      emissiveIntensity: 0.75,
-      roughness: 0.2,
-      metalness: 0.45,
-    }),
-  )
-  const topCrown = new THREE.Mesh(crownGeo, crownMat)
-  addWireframeEdges(reg, topCrown, crownGeo, '#064e3b', 0.8)
-  group.add(topCrown)
-
-  for (let i = 0; i < maxBars; i++) {
-    const bMat = reg.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: i === 0 ? '#10b981' : '#0ea5e9',
-        emissive: i === 0 ? '#059669' : '#0284c7',
-        emissiveIntensity: i === 0 ? 0.45 : 0.2,
-        roughness: 0.28,
-      }),
-    )
-    highlightMaterials.push(bMat)
-    const bar = new THREE.Mesh(barGeo, bMat)
-    const x = -span / 2 + (i / (maxBars - 1)) * span
-    bar.position.set(x, 0, depth * 0.1)
-    attachInteractive(bar, nodeId, node)
-    addWireframeEdges(reg, bar, barGeo, '#1e293b', 0.72, dimmableMaterials)
-    group.add(bar)
-    interactiveMeshes.push(bar)
-    bars.push(bar)
-
-    const sMat = reg.trackMat(new THREE.SpriteMaterial({ transparent: true }))
-    const sprite = new THREE.Sprite(sMat)
-    sprite.scale.set(barW * 2.5, barW * 1.25, 1)
-    sprite.position.set(x, 1, depth * 0.1)
-    group.add(sprite)
-    labelSprites.push(sprite)
-  }
-
-  const applyPredictions = (preds: PredictionDisplay[] | undefined) => {
-    const list = preds && preds.length > 0
-      ? preds.slice(0, maxBars)
-      : [
-          { label: 'Paris', prob: 0.72 },
-          { label: 'Lyon', prob: 0.11 },
-          { label: 'France', prob: 0.06 },
-          { label: 'the', prob: 0.04 },
-          { label: 'a', prob: 0.02 },
-        ]
-    const topProb = Math.max(0.05, ...list.map(p => p.prob))
-    bars.forEach((bar, i) => {
-      const item = list[i]
-      const sprite = labelSprites[i]
-      if (!item) {
-        bar.visible = false
-        sprite.visible = false
-        targetHeights[i] = 0
-        return
-      }
-      bar.visible = true
-      sprite.visible = true
-      const normH = Math.max(0.28, (item.prob / topProb) * maxBarH)
-      targetHeights[i] = normH
-      bar.scale.y = normH
-      bar.position.y = normH * 0.5
-      sprite.position.y = normH + 0.75
-
-      const oldMap = sprite.material.map
-      if (oldMap) oldMap.dispose()
-      const tex = createTextTileTexture(
-        reg,
-        item.label,
-        `${(item.prob * 100).toFixed(1)}%`,
-        '#ffffff',
-        i === 0 ? '#059669' : '#0284c7',
-        '#0f172a',
-        i === 0 ? '#047857' : '#0369a1',
-      )
-      sprite.material.map = tex
-      sprite.material.needsUpdate = true
-    })
-  }
-  applyPredictions(predictions)
-
-  return {
-    nodeId,
-    kind: 'output_logits',
-    group,
-    interactiveMeshes,
-    highlightMaterials,
-    dimmableMaterials,
-    updatePredictions: applyPredictions,
-    update: (elapsed, _speed, isActive, animKind) => {
-      const activeMode = isActive || animKind === 'logits'
-      bars.forEach((bar, idx) => {
-        if (!bar.visible) return
-        const mat = bar.material as THREE.MeshStandardMaterial
-        const baseH = targetHeights[idx] || 0.5
-        const wave = activeMode ? 0.85 + 0.25 * Math.sin(elapsed * 4.0 - idx * 0.5) : 1.0
-        const h = baseH * wave
-        bar.scale.y = h
-        bar.position.y = h * 0.5
-        labelSprites[idx].position.y = h + 0.75
-        mat.emissiveIntensity = activeMode ? (idx === 0 ? 0.85 : 0.45) : 0.16
-        if (idx === 0) {
-          topCrown.position.set(bar.position.x, h + 0.25 + (activeMode ? Math.sin(elapsed * 4) * 0.12 : 0), bar.position.z)
-          topCrown.rotation.y = elapsed * (activeMode ? 2.2 : 0.6)
-        }
-      })
-    },
-  }
-}
-
-/**
- * 13. GLSL3 Shader-Rendered Multi-Slice 3D Tensor Block + Orthogonal Matrix-Multiply Output Triad
- */
-export function buildTensorSlabModel(
-  reg: ResourceRegistry,
-  nodeId: string,
-  node: LayoutedNode | null,
-  role: ExtendedRole,
-  width: number,
-  height: number,
-  depth: number,
-  preset: DetailPreset,
-  dimsInfo?: { cols?: number; rows?: number; depthCells?: number; seed?: number },
-): SceneModelAnimHandle {
-  const group = new THREE.Group()
-  const interactiveMeshes: THREE.Object3D[] = []
-  const highlightMaterials: THREE.MeshStandardMaterial[] = []
-  const shaderMaterials: THREE.ShaderMaterial[] = []
-  const dimmableMaterials: Array<{ mat: THREE.Material; baseOpacity: number }> = []
-
-  const kind = node?.kind ?? ''
-  const palette = ROLE_PALETTES[role]
-  const cols = dimsInfo?.cols ?? mapDimToShaderCells(typeof node?.out_dim === 'number' ? node.out_dim : 1024, 64, 384)
-  const rows = dimsInfo?.rows ?? mapDimToShaderCells(typeof node?.in_dim === 'number' ? node.in_dim : 512, 32, 256)
-  const dCells = dimsInfo?.depthCells ?? 32
-
-  const slices = preset >= 2 ? 3 : 2
-  const sliceH = height / slices
-  const geo = reg.trackGeo(new THREE.BoxGeometry(width, sliceH * 0.88, depth))
-
-  for (let s = 0; s < slices; s++) {
-    const mat = createTensorShaderMaterial(reg, palette, [cols, Math.max(8, Math.round(rows / slices)), dCells], {
-      seed: (dimsInfo?.seed ?? 13.7) + s * 4.3,
-      preset,
-    })
-    shaderMaterials.push(mat)
-    const mesh = new THREE.Mesh(geo, mat)
-    mesh.position.y = -height * 0.5 + (s + 0.5) * sliceH
-    attachInteractive(mesh, nodeId, node)
-    group.add(mesh)
-    interactiveMeshes.push(mesh)
-    addWireframeEdges(reg, mesh, geo, '#1e293b', 0.78, dimmableMaterials)
-  }
-
-  // Orthogonal Matrix-Multiply Activation Triad Slab for Weight Projections in Modules/Deep
-  const isLinearWeight =
-    preset >= 2 &&
-    (kind.endsWith('_proj') || kind === 'fc1' || kind === 'fc2' || kind === 'gate_up_fused' || kind === 'lm_head')
-  if (isLinearWeight) {
-    const actGeo = reg.trackGeo(new THREE.BoxGeometry(width * 0.45, height * 0.86, depth * 0.58))
-    const actMat = createTensorShaderMaterial(reg, ROLE_PALETTES.activation, [cols, 16, 16], {
-      seed: (dimsInfo?.seed ?? 13.7) + 47.9,
-      preset,
-    })
-    shaderMaterials.push(actMat)
-    const actSlab = new THREE.Mesh(actGeo, actMat)
-    actSlab.position.set(width * 0.82, 0, -depth * 0.14)
-    attachInteractive(actSlab, nodeId, node)
-    addWireframeEdges(reg, actSlab, actGeo, '#1e293b', 0.72, dimmableMaterials)
-    group.add(actSlab)
-    interactiveMeshes.push(actSlab)
-
-    // Short orthogonal bus connector bar joining Weight -> Output Activation slab
-    const busGeo = reg.trackGeo(new THREE.BoxGeometry(width * 0.24, 0.14, 0.14))
-    const busMat = reg.trackMat(new THREE.MeshBasicMaterial({ color: '#0284c7' }))
-    const bus = new THREE.Mesh(busGeo, busMat)
-    bus.position.set(width * 0.54, 0, -depth * 0.06)
-    group.add(bus)
-  }
-
-  // Structural side trim rails
-  const railGeo = reg.trackGeo(new THREE.BoxGeometry(0.12, height * 1.02, depth * 1.02))
-  const railMat = reg.trackMat(
-    new THREE.MeshStandardMaterial({
-      color: '#475569',
-      metalness: 0.35,
-      roughness: 0.35,
-    }),
-  )
-  for (const side of [-1, 1]) {
-    const trim = new THREE.Mesh(railGeo, railMat)
-    trim.position.x = side * (width * 0.5 + 0.06)
-    group.add(trim)
-  }
-
-  // Illuminated 3D SiLU activation curve tube on gate_proj / ffn / act_op blocks
-  let siluMesh: THREE.Mesh | null = null
-  if (kind === 'gate_proj' || kind === 'gate_up_fused' || kind === 'act_op' || kind === 'ffn') {
-    const siluPts: THREE.Vector3[] = []
-    for (let i = 0; i <= 20; i++) {
-      const u = (i / 20) * 6 - 3
-      const sig = 1 / (1 + Math.exp(-u))
-      const yVal = u * sig
-      siluPts.push(new THREE.Vector3((u / 3) * width * 0.38, (yVal / 3) * height * 0.45, depth * 0.56))
-    }
-    const siluCurve = new THREE.CatmullRomCurve3(siluPts)
-    const siluGeo = reg.trackGeo(new THREE.TubeGeometry(siluCurve, 24, 0.065, 8, false))
-    const siluMat = reg.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: '#f59e0b',
-        emissive: '#d97706',
-        emissiveIntensity: 0.65,
-      }),
-    )
-    siluMesh = new THREE.Mesh(siluGeo, siluMat)
-    group.add(siluMesh)
-  }
-
-  const waveGeo = reg.trackGeo(new THREE.BoxGeometry(0.22, height * 1.08, depth * 1.08))
-  const waveMat = reg.trackMat(
-    new THREE.MeshStandardMaterial({
-      color: '#0284c7',
-      emissive: '#0ea5e9',
-      emissiveIntensity: 0.75,
-      transparent: true,
-      opacity: 0.42,
-    }),
-  )
-  const waveMesh = new THREE.Mesh(waveGeo, waveMat)
-  waveMesh.visible = false
-  group.add(waveMesh)
-
-  return {
-    nodeId,
-    kind: node?.kind ?? 'tensor_slab',
-    group,
-    interactiveMeshes,
-    highlightMaterials,
-    shaderMaterials,
-    dimmableMaterials,
-    update: (elapsed, _speed, isActive, animKind) => {
-      const isSwigluKind =
-        animKind === 'swiglu' &&
-        (kind.includes('gate') || kind.includes('up') || kind.includes('down') || kind === 'ffn' || kind === 'fc1' || kind === 'fc2')
-      const showWave = isActive || isSwigluKind
-      waveMesh.visible = showWave
-      if (showWave) {
-        waveMesh.position.x = Math.sin(elapsed * 2.5) * (width * 0.44)
-      }
-      if (siluMesh) {
-        const sMat = siluMesh.material as THREE.MeshStandardMaterial
-        sMat.emissiveIntensity = showWave ? 0.95 + 0.45 * Math.sin(elapsed * 4.5) : 0.25
-      }
-    },
-  }
-}
-
-/**
- * 14. Overview Ghost Layer Stack behind repeated transformer/vision block (Light Studio Slate)
- */
-export function buildGhostLayerStackModel(
-  reg: ResourceRegistry,
-  numLayers: number,
-  width: number,
-  height: number,
-  depth: number,
-): THREE.Group {
-  const group = new THREE.Group()
-  const count = Math.min(4, Math.max(1, numLayers - 1))
-  const geo = reg.trackGeo(new THREE.BoxGeometry(width, height, depth * 0.45))
-
-  for (let i = 1; i <= count; i++) {
-    const mat = reg.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: '#cbd5e1',
-        emissive: '#94a3b8',
-        emissiveIntensity: 0.04,
-        transparent: true,
-        opacity: Math.max(0.14, 0.36 - i * 0.06),
-        roughness: 0.7,
-      }),
-    )
-    const mesh = new THREE.Mesh(geo, mat)
-    mesh.position.set(0, 0, -i * (depth * 0.9 + 1.6))
-    group.add(mesh)
-    addWireframeEdges(reg, mesh, geo, '#64748b', 0.42)
-  }
-  return group
-}
-
-/**
- * Builds a smooth 3D TubeGeometry dataflow conduit between two 3D points.
- */
-export function buildConduitTube(
-  reg: ResourceRegistry,
-  from: THREE.Vector3,
-  to: THREE.Vector3,
-  colorHex: string,
-  radius = 0.085,
-  arcOffsetX = 0,
-  arcOffsetZ = 0,
-  opacity = 0.72,
-): { mesh: THREE.Mesh; curve: THREE.CatmullRomCurve3; material: THREE.MeshStandardMaterial } {
-  const mid1 = new THREE.Vector3(
-    from.x + (to.x - from.x) * 0.25 + arcOffsetX,
-    from.y + (to.y - from.y) * 0.3,
-    from.z + (to.z - from.z) * 0.25 + arcOffsetZ,
-  )
-  const mid2 = new THREE.Vector3(
-    from.x + (to.x - from.x) * 0.75 + arcOffsetX,
-    from.y + (to.y - from.y) * 0.7,
-    from.z + (to.z - from.z) * 0.75 + arcOffsetZ,
-  )
-  const curve = new THREE.CatmullRomCurve3([from.clone(), mid1, mid2, to.clone()])
-  const geo = reg.trackGeo(new THREE.TubeGeometry(curve, 22, radius, 8, false))
-  const material = reg.trackMat(
-    new THREE.MeshStandardMaterial({
-      color: colorHex,
-      emissive: colorHex,
-      emissiveIntensity: 0.16,
-      transparent: true,
-      opacity,
-      roughness: 0.35,
-    }),
-  )
-  const mesh = new THREE.Mesh(geo, material)
-  return { mesh, curve, material }
-}
-
-export function classifyExtendedRole(node: LayoutedNode): ExtendedRole {
-  const kind = node.kind
-  if (kind === 'tokens_io' || kind === 'tokenized_text' || kind === 'sample_input') return 'tokenizer'
-  if (kind === 'image_input') return 'input'
-  if (kind === 'output_logits' || kind === 'lm_head' || kind === 'vision_head') return 'output'
-  if (
-    kind === 'projector' ||
-    kind === 'spatial_merge' ||
-    kind === 'pixel_unshuffle' ||
-    kind === 'avg_pool_2d' ||
-    kind === 'mm_fusion'
-  ) {
-    return 'adapter'
-  }
-  if (
-    kind === 'patch_embed' ||
-    kind === 'vision_cls_reg' ||
-    kind === 'vision_pos_embed' ||
-    kind === 'pos_embedding' ||
-    kind === 'rope_op' ||
-    kind === 'rope_2d_op' ||
-    kind === 'mrope_op' ||
-    kind === 'decoupled_rope' ||
-    kind.startsWith('vision_')
-  ) {
-    return 'vision'
-  }
-  if (
-    kind.includes('norm') ||
-    kind === 'softmax_op' ||
-    kind === 'softmax_bidir_op' ||
-    kind === 'attn_scores' ||
-    kind === 'moe_router' ||
-    kind === 'moe_expert_group' ||
-    kind === 'vision_layerscale' ||
-    kind === 'cross_gate'
-  ) {
-    return 'aggregate'
-  }
-  if (
-    kind.endsWith('_proj') ||
-    kind === 'embedding' ||
-    kind === 'qkv_fused' ||
-    kind === 'gate_up_fused' ||
-    kind === 'fc1' ||
-    kind === 'fc2' ||
-    kind === 'moe_expert' ||
-    kind === 'moe_shared'
-  ) {
-    return 'weights'
-  }
-  return 'activation'
-}
-
-export function resolveBlockDimensions(
-  node: LayoutedNode,
-  spec: ArchSpec,
-  preset: DetailPreset,
-): { width: number; height: number; depth: number; zOffset: number } {
-  const kind = node.kind
-  const role = classifyExtendedRole(node)
-  const isVisionNode =
-    node.component === 'vision' ||
-    kind.startsWith('vision_') ||
-    kind === 'patch_embed' ||
-    kind === 'image_input'
-  const H = isVisionNode ? (spec.vision?.hidden_size ?? spec.hidden_size) : spec.hidden_size
-  const Hq = isVisionNode ? (spec.vision?.attention?.num_heads ?? 16) : spec.attention.num_heads
-  const logScale = (val: number, min: number, max: number, lo = 128, hi = 16384) => {
-    const a = Math.log2(Math.max(2, lo))
-    const b = Math.log2(Math.max(4, hi))
-    const t = Math.max(0, Math.min(1, (Math.log2(Math.max(2, val)) - a) / (b - a)))
-    return min + t * (max - min)
-  }
-
-  let width = logScale(H, 4.4, 8.6)
-  let height = 1.65
-  let depth = role === 'weights' ? 3.2 : role === 'activation' ? 2.4 : 2.1
-
-  if (kind.startsWith('residual_add') || kind === 'mm_fusion' || kind === 'hadamard_op') {
-    width = 1.6
-    height = 1.6
-    depth = 1.6
-  } else if (kind === 'embedding' || kind === 'lm_head') {
-    width = logScale(spec.vocab_size ?? 32000, 6.2, 10.6, 1000, 260000)
-    height = 2.0
-    depth = logScale(H, 2.8, 4.6)
-  } else if (kind === 'attn_scores' || kind === 'softmax_op' || kind === 'softmax_bidir_op') {
-    width = 4.8
-    height = 3.2
-    depth = 4.8
-  } else if (kind.includes('norm')) {
-    width = logScale(H, 4.6, 8.2)
-    height = 0.85
-    depth = 1.8
-  } else if (kind === 'moe' || kind === 'moe_expert_group' || kind === 'moe_router') {
-    width = logScale(spec.moe?.moe_intermediate_size ?? spec.intermediate_size, 5.8, 9.8, 256, 32768)
-    height = 2.5
-    depth = logScale(spec.moe?.num_experts ?? 8, 2.6, 4.8, 2, 256)
-  } else if (kind === 'q_proj' || kind === 'k_proj' || kind === 'v_proj' || kind === 'o_proj') {
-    width = logScale(H, 4.2, 7.6)
-    height = 1.5
-    depth = logScale(Hq, 2.4, 4.6, 1, 128)
-  } else if (preset === 1 && (kind === 'attention' || kind === 'ffn' || kind === 'vision_attention' || kind === 'vision_ffn')) {
-    width = logScale(H, 5.2, 9.0)
-    height = 2.1
-    depth = 3.2
-  }
-
-  let zOffset =
-    role === 'weights'
-      ? 0.95
-      : role === 'activation'
-        ? -0.85
-        : role === 'vision'
-          ? -0.45
-          : role === 'adapter'
-            ? 0.45
-            : 0
-
-  if (kind === 'q_proj' || kind === 'gate_proj') zOffset -= 1.9
-  else if (kind === 'v_proj' || kind === 'down_proj') zOffset += 1.9
-
-  return { width, height, depth, zOffset }
-}
-
-function createCalliperLabelSprite(
-  reg: ResourceRegistry,
-  text: string,
-  accentHex: string,
-): THREE.Sprite | null {
-  const canvas = makeCanvas(288, 64)
-  if (!canvas) return null
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return null
-
-  ctx.clearRect(0, 0, 288, 64)
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.97)'
-  ctx.strokeStyle = accentHex
-  ctx.lineWidth = 3.5
-  ctx.beginPath()
-  ctx.roundRect(6, 8, 276, 48, 10)
-  ctx.fill()
-  ctx.stroke()
-
   ctx.fillStyle = '#0f172a'
-  ctx.font = 'bold 22px ui-monospace, SFMono-Regular, Menlo, monospace'
-  ctx.textAlign = 'center'
+  ctx.font = `750 56px ${SANS}`
   ctx.textBaseline = 'middle'
-  const formatted = `|--- ${text} ---|`
-  const clipped = formatted.length > 22 ? `|-- ${text.slice(0, 14)} --|` : formatted
-  ctx.fillText(clipped, 144, 33)
-
-  const tex = reg.trackTex(new THREE.CanvasTexture(canvas))
-  tex.colorSpace = THREE.SRGBColorSpace
-  const mat = reg.trackMat(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }))
-  const sprite = new THREE.Sprite(mat)
-  sprite.scale.set(3.15, 0.72, 1)
-  sprite.renderOrder = 10
-  return sprite
+  ctx.fillText(title, 40, 72)
+  const maxP = Math.max(0.01, ...list.map(p => p.prob))
+  list.forEach((p, i) => {
+    const y = 150 + i * 104
+    ctx.fillStyle = i === 0 ? '#dcfce7' : '#f1f5f9'
+    ctx.fillRect(320, y + 12, 600 * (p.prob / maxP), 66)
+    ctx.fillStyle = i === 0 ? '#15803d' : '#334155'
+    ctx.font = `700 52px ${SANS}`
+    ctx.fillText(p.label.length > 10 ? `${p.label.slice(0, 9)}..` : p.label, 40, y + 46)
+    ctx.font = `650 44px ${MONO}`
+    ctx.fillStyle = '#0f172a'
+    ctx.fillText(`${(p.prob * 100).toFixed(1)}%`, 336, y + 46)
+  })
+  ctx.font = `500 30px ${SANS}`
+  ctx.fillStyle = '#94a3b8'
+  ctx.fillText('illustrative values', 40, canvas.height - 26)
+  return finishTexture(reg, canvas)
 }
 
-/**
- * 15. 3D World-Space Dimension Calliper Rulers + Tick End-Caps along X, Y, Z
- */
-export function buildDimensionCallipersGroup(
-  reg: ResourceRegistry,
-  dims: { width: number; height: number; depth: number },
-  labels: { x?: string; y?: string; z?: string },
-  accentHex = '#0284c7',
-): THREE.Group {
-  const group = new THREE.Group()
-  const lineMat = reg.trackMat(
-    new THREE.LineBasicMaterial({
-      color: accentHex,
-      transparent: true,
-      opacity: 0.92,
-    }),
-  )
-
-  const addRuler = (
-    a: THREE.Vector3,
-    b: THREE.Vector3,
-    tickDir: THREE.Vector3,
-    label: string | undefined,
-    labelOffset: THREE.Vector3,
-  ) => {
-    const tickHalf = tickDir.clone().multiplyScalar(0.22)
-    const pts = [
-      a,
-      b,
-      a.clone().sub(tickHalf),
-      a.clone().add(tickHalf),
-      b.clone().sub(tickHalf),
-      b.clone().add(tickHalf),
-    ]
-    const geo = reg.trackGeo(new THREE.BufferGeometry().setFromPoints(pts))
-    const lines = new THREE.LineSegments(geo, lineMat)
-    group.add(lines)
-
-    if (label) {
-      const sprite = createCalliperLabelSprite(reg, label, accentHex)
-      if (sprite) {
-        sprite.position.copy(a).add(b).multiplyScalar(0.5).add(labelOffset)
-        group.add(sprite)
-      }
-    }
+export function createImageTexture(reg: ResourceRegistry, rows: number, cols: number): THREE.Texture | null {
+  const S = 768
+  const canvas = makeCanvas(S, S)
+  const ctx = canvas?.getContext('2d')
+  if (!canvas || !ctx) return null
+  const sky = ctx.createLinearGradient(0, 0, 0, S)
+  sky.addColorStop(0, '#7dd3fc')
+  sky.addColorStop(0.55, '#e0f2fe')
+  sky.addColorStop(1, '#fef3c7')
+  ctx.fillStyle = sky
+  ctx.fillRect(0, 0, S, S)
+  ctx.fillStyle = '#fbbf24'
+  ctx.beginPath()
+  ctx.arc(S * 0.72, S * 0.24, S * 0.09, 0, Math.PI * 2)
+  ctx.fill()
+  const hill = (color: string, pts: Array<[number, number]>) => {
+    ctx.fillStyle = color
+    ctx.beginPath()
+    ctx.moveTo(0, S)
+    for (const [x, y] of pts) ctx.lineTo(x * S, y * S)
+    ctx.lineTo(S, S)
+    ctx.closePath()
+    ctx.fill()
   }
-
-  const hw = dims.width * 0.5
-  const hh = dims.height * 0.5
-  const hd = dims.depth * 0.5
-  const pad = 0.52
-  let placed = 0
-
-  if (labels.x && placed < 2) {
-    addRuler(
-      new THREE.Vector3(-hw, -hh - pad, hd + pad * 0.45),
-      new THREE.Vector3(hw, -hh - pad, hd + pad * 0.45),
-      new THREE.Vector3(0, 1, 0),
-      labels.x,
-      new THREE.Vector3(0, -0.38, 0.12),
-    )
-    placed += 1
+  hill('#64748b', [[0, 0.62], [0.22, 0.4], [0.38, 0.55], [0.55, 0.33], [0.78, 0.58], [1, 0.48]])
+  hill('#16a34a', [[0, 0.78], [0.3, 0.68], [0.6, 0.76], [1, 0.66]])
+  hill('#15803d', [[0, 0.9], [0.4, 0.84], [0.75, 0.9], [1, 0.86]])
+  const r = Math.max(1, rows)
+  const c = Math.max(1, cols)
+  const step = Math.max(1, Math.ceil(Math.max(r, c) / 32))
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.55)'
+  ctx.lineWidth = 2
+  ctx.beginPath()
+  for (let i = 0; i <= r; i += step) {
+    ctx.moveTo(0, (i / r) * S)
+    ctx.lineTo(S, (i / r) * S)
   }
-  if (labels.z && placed < 2) {
-    addRuler(
-      new THREE.Vector3(hw + pad, -hh - pad * 0.35, -hd),
-      new THREE.Vector3(hw + pad, -hh - pad * 0.35, hd),
-      new THREE.Vector3(0, 1, 0),
-      labels.z,
-      new THREE.Vector3(1.55, -0.18, 0),
-    )
-    placed += 1
+  for (let j = 0; j <= c; j += step) {
+    ctx.moveTo((j / c) * S, 0)
+    ctx.lineTo((j / c) * S, S)
   }
-  if (labels.y && placed === 0) {
-    addRuler(
-      new THREE.Vector3(-hw - pad, -hh, hd + pad * 0.45),
-      new THREE.Vector3(-hw - pad, hh, hd + pad * 0.45),
-      new THREE.Vector3(1, 0, 0),
-      labels.y,
-      new THREE.Vector3(-1.55, 0, 0.12),
-    )
-  }
+  ctx.stroke()
+  ctx.strokeStyle = '#7c3aed'
+  ctx.lineWidth = 8
+  ctx.strokeRect(4, 4, S - 8, S - 8)
+  return finishTexture(reg, canvas)
+}
 
-  group.visible = false
-  return group
+/** World-space dimension bracket (|---- label ----|) along the top edge (x) or left edge (y). */
+export function createDimCallout(reg: ResourceRegistry, blk: AtlasBlock, axis: 'x' | 'y', text: string, color: string): THREE.Group | null {
+  const g = new THREE.Group()
+  const z = blk.z + blk.dz / 2 + 0.05
+  const label = createTextPlane(reg, text, { height: 0.95, color, bg: 'rgba(255,255,255,0.92)', weight: 700, mono: true, align: 'center' })
+  if (!label) return null
+  const pts: THREE.Vector3[] = []
+  const tick = 0.45
+  if (axis === 'x') {
+    const y = blk.y + blk.dy / 2 + 0.95
+    const x0 = blk.x - blk.dx / 2
+    const x1 = blk.x + blk.dx / 2
+    pts.push(new THREE.Vector3(x0, y, z), new THREE.Vector3(x1, y, z))
+    pts.push(new THREE.Vector3(x0, y - tick, z), new THREE.Vector3(x0, y + tick, z))
+    pts.push(new THREE.Vector3(x1, y - tick, z), new THREE.Vector3(x1, y + tick, z))
+    label.position.set(blk.x, y, z + 0.02)
+  } else {
+    const x = blk.x - blk.dx / 2 - 0.95
+    const y0 = blk.y - blk.dy / 2
+    const y1 = blk.y + blk.dy / 2
+    pts.push(new THREE.Vector3(x, y0, z), new THREE.Vector3(x, y1, z))
+    pts.push(new THREE.Vector3(x - tick, y0, z), new THREE.Vector3(x + tick, y0, z))
+    pts.push(new THREE.Vector3(x - tick, y1, z), new THREE.Vector3(x + tick, y1, z))
+    label.position.set(x, blk.y, z + 0.02)
+    label.rotation.z = Math.PI / 2
+  }
+  const geo = reg.trackGeo(new THREE.BufferGeometry().setFromPoints(pts))
+  const mat = reg.trackMat(new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95, depthWrite: false }))
+  const lines = new THREE.LineSegments(geo, mat)
+  lines.renderOrder = 6
+  label.renderOrder = 7
+  g.add(lines, label)
+  return g
+}
+
+/** Point on the front face of a block for normalized (u, vTop) coordinates. */
+export function frontPoint(blk: AtlasBlock, u: number, vTop: number, out: THREE.Vector3): THREE.Vector3 {
+  return out.set(blk.x - blk.dx / 2 + u * blk.dx, blk.y + blk.dy / 2 - vTop * blk.dy, blk.z + blk.dz / 2 + 0.04)
+}
+
+/** Number of tokens represented along a block's token axis (1 when it has none). */
+export function tokenCount(blk: AtlasBlock): number {
+  if (blk.tokenAxis === 'x') return blk.cx
+  if (blk.tokenAxis === 'y') return blk.cy
+  return Math.max(1, blk.cx)
 }

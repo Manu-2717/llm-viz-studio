@@ -367,7 +367,7 @@ describe('TensorVolume & InferenceWalkthrough UI', () => {
     container.remove()
   })
 
-  it('defaults to Live tab without spec, defaults to Tour tab with spec, and closes on backdrop click', async () => {
+  it('shows an empty state without a model, the architecture tour with one, and closes on backdrop click', async () => {
     ensureDialogPolyfill()
     const container = document.createElement('div')
     document.body.appendChild(container)
@@ -377,7 +377,8 @@ describe('TensorVolume & InferenceWalkthrough UI', () => {
     await act(async () => {
       root.render(createElement(InferenceWalkthrough, { onClose }))
     })
-    expect(container.textContent).toContain('Live Numerical Micro-Model (Tiny Recall)')
+    expect(container.textContent).toContain('No Hugging Face model loaded')
+    expect(container.textContent).not.toContain('Tiny Recall')
 
     const spec = parseConfig(gqaConfig, 'Qwen/Qwen2.5-0.5B')
     const tree = buildSemanticTree(spec, [])
@@ -487,7 +488,7 @@ describe('TensorVolume & InferenceWalkthrough UI', () => {
     }
   })
 
-  it('keeps Previous, Next, Step X of Y, and Animate Slice in a fixed top zone above the scrollable body', async () => {
+  it('keeps the transport (Previous, Next, Step X of Y, Animate Slice) in a fixed top zone above the scrollable body', async () => {
     ensureDialogPolyfill()
     const container = document.createElement('div')
     document.body.appendChild(container)
@@ -508,56 +509,37 @@ describe('TensorVolume & InferenceWalkthrough UI', () => {
     expect(body).not.toBeNull()
     expect(footer).not.toBeNull()
 
-    // Header, tabs, and step nav bar live inside topZone (never inside scrollable body)
+    // Header, view switch, and transport bar live inside topZone (never inside scrollable body)
     expect(topZone.querySelector('.inference-header')).not.toBeNull()
     expect(topZone.querySelector('.inference-tabs')).not.toBeNull()
+    expect(topZone.textContent).not.toContain('Live Tensor Execution')
     const navBar = topZone.querySelector('.inference-nav-bar')!
     expect(navBar).not.toBeNull()
     expect(body.querySelector('.inference-nav-bar')).toBeNull()
-    expect(body.querySelector('.inference-step-buttons')).toBeNull()
 
     const counter = () => navBar.querySelector('.inference-step-counter')!.textContent!.trim()
     expect(counter()).toMatch(/^Step 1 of \d+$/)
 
-    const buttons = Array.from(navBar.querySelectorAll('button'))
-    const prevBtn = buttons.find(b => b.textContent === 'Previous') as HTMLButtonElement
-    const nextBtn = buttons.find(b => b.textContent === 'Next') as HTMLButtonElement
-    const animateBtn = buttons.find(b => b.classList.contains('inference-animate-toggle')) as HTMLButtonElement
+    const prevBtn = navBar.querySelector('button[aria-label="Previous step"]') as HTMLButtonElement
+    const nextBtn = navBar.querySelector('button[aria-label="Next step"]') as HTMLButtonElement
+    const animateBtn = navBar.querySelector('.inference-animate-toggle') as HTMLButtonElement
     expect(prevBtn.disabled).toBe(true)
     expect(nextBtn.disabled).toBe(false)
     expect(animateBtn.textContent).toBe('Pause Slice')
     expect(animateBtn.getAttribute('aria-pressed')).toBe('true')
 
-    // Advance step via top-zone Next button and toggle Animate Slice
     await act(async () => {
       nextBtn.click()
     })
     expect(counter()).toMatch(/^Step 2 of \d+$/)
     expect(prevBtn.disabled).toBe(false)
 
-    // Switch to Live Tensor Execution -> 3D tensor and verify top-zone Animate Slice syncs with TensorVolume
-    const liveTabBtn = Array.from(topZone.querySelectorAll('.inference-tabs button')).find(b =>
-      b.textContent?.includes('Live Tensor Execution'),
-    ) as HTMLButtonElement
-    await act(async () => {
-      liveTabBtn.click()
-    })
-    expect(counter()).toMatch(/^Step 1 of \d+$/)
-
-    const tensor3DBtn = Array.from(body.querySelectorAll('.inference-mode button')).find(
-      b => b.textContent === '3D tensor',
-    ) as HTMLButtonElement
-    await act(async () => {
-      tensor3DBtn.click()
-    })
-    expect(body.querySelector('.inference-wave-badge.is-live')).not.toBeNull()
-
     await act(async () => {
       animateBtn.click()
     })
     expect(animateBtn.textContent).toBe('Animate Slice')
     expect(animateBtn.getAttribute('aria-pressed')).toBe('false')
-    expect(body.querySelector('.inference-wave-badge.is-paused')).not.toBeNull()
+    expect(body.querySelector('.inference-wave-badge.is-live')).toBeNull()
 
     await act(async () => root.unmount())
     container.remove()

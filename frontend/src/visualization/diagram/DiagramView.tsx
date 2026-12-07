@@ -33,7 +33,6 @@ import type {
 import {
   ArrowLeftIcon,
   BrandLogoIcon,
-  CameraIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronUpIcon,
@@ -42,13 +41,9 @@ import {
   ExternalLinkIcon,
   FitIcon,
   FocusIcon,
-  PauseIcon,
-  PlayIcon,
   ResetIcon,
   SearchIcon,
   ShareIcon,
-  StepBackIcon,
-  StepForwardIcon,
 } from '../../shared/ui/Icons'
 
 const InferenceWalkthrough = lazy(() => import('../inference/InferenceWalkthrough'))
@@ -218,7 +213,6 @@ export default function DiagramView({ model }: { model: string }) {
 
   // UI Panels & Canvas Viewport
   const [showInference, setShowInference] = useState(false)
-  const [inferenceInitialTab, setInferenceInitialTab] = useState<'tour' | 'live'>('tour')
   const [spatial, setSpatial] = useState(() => new URLSearchParams(window.location.search).get('view') === '3d')
   const [showExportMenu, setShowExportMenu] = useState(false)
   const exportRef = useRef<HTMLDivElement>(null)
@@ -227,12 +221,7 @@ export default function DiagramView({ model }: { model: string }) {
   const [flowPrompt, setFlowPrompt] = useState(DEFAULT_FLOW_PROMPT)
   const [imagePreset, setImagePreset] = useState<ImagePreset>('native')
   const [activeStageIndex, setActiveStageIndex] = useState(0)
-  const [isFlowPlaying, setIsFlowPlaying] = useState(false)
-  const [followCamera, setFollowCamera] = useState(true)
-  const [playbackSpeed, setPlaybackSpeed] = useState<0.5 | 1 | 2>(1)
   const [reset3dTrigger, setReset3dTrigger] = useState(0)
-  const [focusStageTrigger, setFocusStageTrigger] = useState(0)
-  const [flowBarCollapsed, setFlowBarCollapsed] = useState(false)
   const capture3dPngRef = useRef<(() => Promise<Blob | null>) | null>(null)
   const handleRegisterCapturePng = useCallback((fn: (() => Promise<Blob | null>) | null) => {
     capture3dPngRef.current = fn
@@ -506,30 +495,6 @@ export default function DiagramView({ model }: { model: string }) {
     setActiveStageIndex(prev => Math.min(prev, flowTimeline.length - 1))
   }, [flowTimeline.length])
 
-  useEffect(() => {
-    if (!spatial || !isFlowPlaying || flowTimeline.length <= 1) return
-    const intervalMs = Math.max(500, Math.round(2400 / playbackSpeed))
-    const id = window.setInterval(() => {
-      setActiveStageIndex(prev => (prev + 1) % flowTimeline.length)
-    }, intervalMs)
-    return () => window.clearInterval(id)
-  }, [spatial, isFlowPlaying, playbackSpeed, flowTimeline.length])
-
-  const selectFlowStage = useCallback(
-    (index: number) => {
-      const clamped = Math.max(0, Math.min(flowTimeline.length - 1, index))
-      setActiveStageIndex(clamped)
-      const st = flowTimeline[clamped]
-      if (st?.targetNodeIds?.length && layout) {
-        const match = st.targetNodeIds.find(id => layout.allNodes.has(id))
-        if (match) setSelectedNodeId(match)
-      }
-      if (followCamera) {
-        setFocusStageTrigger(n => n + 1)
-      }
-    },
-    [flowTimeline, layout, followCamera]
-  )
 
   useEffect(() => {
     if (!keyboardNode.current) return
@@ -1100,7 +1065,10 @@ export default function DiagramView({ model }: { model: string }) {
             preset={preset}
             selectedLayer={selectedLayer}
             selectedVisionLayer={selectedVisionLayer}
-            initialTab={inferenceInitialTab}
+            prompt={flowPrompt}
+            onPromptChange={setFlowPrompt}
+            imagePreset={imagePreset}
+            onImagePresetChange={setImagePreset}
           />
         </Suspense>
       )}
@@ -1341,11 +1309,8 @@ export default function DiagramView({ model }: { model: string }) {
             <button
               type="button"
               className="toolbar-btn toolbar-btn-tour"
-              onClick={() => {
-                setInferenceInitialTab('tour')
-                setShowInference(true)
-              }}
-              title="Open interactive Model Tour & Live Tensor Execution"
+              onClick={() => setShowInference(true)}
+              title="Play the step-by-step 3D tour of this model"
             >
               <BrandLogoIcon size={15} />
               <span>Full Tour</span>
@@ -1459,175 +1424,6 @@ export default function DiagramView({ model }: { model: string }) {
         </div>
       )}
 
-      {/* 3D Flow Simulation Control Bar */}
-      {spatial && layout && spec && flowTimeline.length > 0 && (() => {
-        const currentStage = flowTimeline[Math.max(0, Math.min(flowTimeline.length - 1, activeStageIndex))]
-        return (
-          <section className={`flow-sim-bar${flowBarCollapsed ? ' is-collapsed' : ''}`} aria-label="3D Flow Simulation Controls">
-            <div className="flow-sim-top-row">
-              {spec.modality !== 'vision' && (
-                <div className="flow-sim-prompt-wrap">
-                  <label htmlFor="flow-sim-prompt-input">Prompt:</label>
-                  <input
-                    id="flow-sim-prompt-input"
-                    aria-label="Simulation prompt"
-                    type="text"
-                    className="flow-sim-prompt-input"
-                    value={flowPrompt}
-                    onChange={e => setFlowPrompt(e.target.value)}
-                    placeholder="Enter prompt tokens..."
-                  />
-                </div>
-              )}
-
-              <button
-                type="button"
-                className="toolbar-btn flow-sim-collapse-btn"
-                aria-expanded={!flowBarCollapsed}
-                onClick={() => setFlowBarCollapsed(c => !c)}
-              >
-                {flowBarCollapsed ? (
-                  <>
-                    Controls <ChevronDownIcon size={12} />
-                  </>
-                ) : (
-                  <>
-                    Hide Controls <ChevronUpIcon size={12} />
-                  </>
-                )}
-              </button>
-
-              {spec.modality !== 'llm' && (
-                <div className="layer-picker">
-                  <label htmlFor="flow-sim-image-preset">Image:</label>
-                  <select
-                    id="flow-sim-image-preset"
-                    aria-label="Image preset"
-                    className="flow-sim-patch-select"
-                    value={imagePreset}
-                    onChange={e => setImagePreset(e.target.value as ImagePreset)}
-                  >
-                    <option value="native">Native</option>
-                    <option value="224">224×224</option>
-                    <option value="384">384×384</option>
-                    <option value="dynamic">Dynamic</option>
-                  </select>
-                </div>
-              )}
-
-              <div className="flow-sim-transport" role="group" aria-label="Flow playback controls">
-                <button
-                  type="button"
-                  className="toolbar-btn"
-                  aria-label={isFlowPlaying ? 'Pause simulation' : 'Play simulation'}
-                  onClick={() => setIsFlowPlaying(p => !p)}
-                >
-                  {isFlowPlaying ? (
-                    <>
-                      <PauseIcon size={12} /> Pause
-                    </>
-                  ) : (
-                    <>
-                      <PlayIcon size={12} /> Play
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  className="toolbar-btn"
-                  aria-label="Step Back"
-                  disabled={activeStageIndex <= 0}
-                  onClick={() => {
-                    setIsFlowPlaying(false)
-                    selectFlowStage(activeStageIndex - 1)
-                  }}
-                >
-                  <StepBackIcon size={12} />
-                </button>
-                <button
-                  type="button"
-                  className="toolbar-btn"
-                  aria-label="Step Next"
-                  disabled={activeStageIndex >= flowTimeline.length - 1}
-                  onClick={() => {
-                    setIsFlowPlaying(false)
-                    selectFlowStage(activeStageIndex + 1)
-                  }}
-                >
-                  <StepForwardIcon size={12} />
-                </button>
-                <button
-                  type="button"
-                  className="toolbar-btn"
-                  aria-label="Reset Simulation"
-                  onClick={() => {
-                    setIsFlowPlaying(false)
-                    setActiveStageIndex(0)
-                    setReset3dTrigger(n => n + 1)
-                  }}
-                >
-                  <ResetIcon size={12} /> Reset
-                </button>
-              </div>
-
-              <div className="flow-sim-speed-group flow-sim-collapsible" role="group" aria-label="Playback speed">
-                {([0.5, 1, 2] as const).map(spd => (
-                  <button
-                    key={spd}
-                    type="button"
-                    className={`flow-sim-speed-btn ${playbackSpeed === spd ? 'is-active' : ''}`}
-                    onClick={() => setPlaybackSpeed(spd)}
-                  >
-                    {spd}×
-                  </button>
-                ))}
-              </div>
-
-              <button
-                type="button"
-                className={`toolbar-btn flow-sim-collapsible ${followCamera ? 'is-active' : ''}`}
-                aria-pressed={followCamera}
-                onClick={() => setFollowCamera(f => !f)}
-                title="Smoothly follow active stage with camera"
-              >
-                <CameraIcon size={13} /> Follow Camera
-              </button>
-            </div>
-
-            {currentStage && (
-              <div className="flow-sim-stage-meta">
-                <span className="flow-sim-stage-counter">
-                  {activeStageIndex + 1} / {flowTimeline.length}
-                </span>
-                <span className="flow-sim-stage-title">{currentStage.title}</span>
-                <code className="flow-sim-stage-shape">{currentStage.tensorShape}</code>
-                <span className="flow-sim-stage-formula">{currentStage.formula}</span>
-                {currentStage.attentionMatrix && (
-                  <span className="flow-sim-extra-pill">
-                    Mask: {currentStage.attentionMatrix.mask} ({currentStage.attentionMatrix.size}×{currentStage.attentionMatrix.size})
-                  </span>
-                )}
-                {currentStage.moeRouting && (
-                  <span className="flow-sim-extra-pill">
-                    Top-{currentStage.moeRouting.expertsPerTok} Experts: [{currentStage.moeRouting.activeExperts.join(', ')}]
-                  </span>
-                )}
-                {currentStage.topPredictions && currentStage.topPredictions.length > 0 && (
-                  <div className="flow-sim-preds" aria-label="Top predictions">
-                    {currentStage.topPredictions.slice(0, 4).map(pred => (
-                      <span key={pred.label} className="flow-sim-pred-item">
-                        <span>{pred.label}</span>
-                        <span className="flow-sim-pred-pct">{(pred.prob * 100).toFixed(1)}%</span>
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </section>
-        )
-      })()}
-
       {/* Main Stage & Canvas */}
       <div className="diagram-canvas-row">
         <div
@@ -1650,18 +1446,7 @@ export default function DiagramView({ model }: { model: string }) {
             const tag = (e.target as HTMLElement)?.tagName
             if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
             if (spatial) {
-              if (e.key === ' ') {
-                e.preventDefault()
-                setIsFlowPlaying(p => !p)
-              } else if (e.key === '[' || e.key === 'ArrowLeft') {
-                e.preventDefault()
-                setIsFlowPlaying(false)
-                selectFlowStage(activeStageIndex - 1)
-              } else if (e.key === ']' || e.key === 'ArrowRight') {
-                e.preventDefault()
-                setIsFlowPlaying(false)
-                selectFlowStage(activeStageIndex + 1)
-              } else if (e.key === 'r' || e.key === 'R') {
+              if (e.key === 'r' || e.key === 'R') {
                 e.preventDefault()
                 setReset3dTrigger(n => n + 1)
               }
@@ -1695,22 +1480,20 @@ export default function DiagramView({ model }: { model: string }) {
                     setSelectedNodeId(id)
                     if (id) {
                       const matchedIdx = findFlowStageIndexForNode(flowTimeline, id)
-                      if (matchedIdx >= 0) {
-                        setIsFlowPlaying(false)
-                        setActiveStageIndex(matchedIdx)
-                      }
+                      if (matchedIdx >= 0) setActiveStageIndex(matchedIdx)
                     }
                   }}
                   flowTimeline={flowTimeline}
                   flowTokens={flowTokens}
                   visionGrid={visionGrid}
                   activeStageIndex={activeStageIndex}
-                  isPlaying={isFlowPlaying}
-                  followCamera={followCamera}
-                  playbackSpeed={playbackSpeed}
+                  isPlaying={false}
+                  followCamera={false}
+                  playbackSpeed={1}
                   resetTrigger={reset3dTrigger}
-                  focusTrigger={focusStageTrigger}
                   onRegisterCapturePng={handleRegisterCapturePng}
+                  mode="explore"
+                  onStartTour={() => setShowInference(true)}
                 />
               </Suspense>
             </div>

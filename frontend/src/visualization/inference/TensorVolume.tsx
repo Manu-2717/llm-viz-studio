@@ -17,6 +17,7 @@ export default function TensorVolume({
   onToggleAnimated,
 }: TensorVolumeProps) {
   const [hovered, setHovered] = useState<{ x: number; y: number; value: number } | null>(null)
+  const [pinned, setPinned] = useState<{ x: number; y: number; value: number } | null>(null)
   const [internalAnimated, setInternalAnimated] = useState(true)
   const [waveIndex, setWaveIndex] = useState(0)
   const { values } = tensor
@@ -28,6 +29,7 @@ export default function TensorVolume({
 
   useEffect(() => {
     setWaveIndex(0)
+    setPinned(null)
   }, [tensor.name, rows, columns])
 
   useEffect(() => {
@@ -96,21 +98,23 @@ export default function TensorVolume({
     .flatMap((row, y) => row.map((value, x) => ({ x, y, value })))
     .sort((a, b) => a.x + a.y - (b.x + b.y))
 
-  const hoveredRow = hovered ? (tensor.rowLabels?.[hovered.y] ?? hovered.y) : null
-  const hoveredCol = hovered ? (tensor.columnLabels?.[hovered.x] ?? hovered.x) : null
-  const hoveredVal = hovered
-    ? Number.isFinite(hovered.value)
-      ? hovered.value.toFixed(4)
+  const activeInspect = hovered ?? pinned
+  const hoveredRow = activeInspect ? (tensor.rowLabels?.[activeInspect.y] ?? activeInspect.y) : null
+  const hoveredCol = activeInspect ? (tensor.columnLabels?.[activeInspect.x] ?? activeInspect.x) : null
+  const hoveredVal = activeInspect
+    ? Number.isFinite(activeInspect.value)
+      ? activeInspect.value.toFixed(4)
       : '−∞ (masked)'
     : null
+  const progressPct = totalCells > 1 ? Math.round(((safeWaveIndex + 1) / totalCells) * 100) : 100
 
   return (
     <figure className="inference-volume" onMouseLeave={() => setHovered(null)}>
       <div className="inference-volume-meta">
         <span className="inference-volume-readout" aria-live="polite">
-          {hovered
-            ? `Cell [${hoveredRow}, ${hoveredCol}] = ${hoveredVal}`
-            : 'Hover a cell to inspect exact index and value'}
+          {activeInspect
+            ? `${pinned && !hovered ? 'Pinned' : 'Cell'} [${hoveredRow}, ${hoveredCol}] = ${hoveredVal}`
+            : `Computing slice [${activeRowLabel}, ${activeColLabel}] = ${activeValText} (${progressPct}%)`}
         </span>
         <div className="inference-volume-controls">
           <span
@@ -120,7 +124,7 @@ export default function TensorVolume({
           >
             <span className="inference-wave-dot" aria-hidden="true" />
             <span>
-              {isAnimated ? 'Wave' : 'Paused'} [{activeRowLabel}, {activeColLabel}] = {activeValText}
+              {isAnimated ? 'Slice Wave' : 'Paused'} [{activeRowLabel}, {activeColLabel}] = {activeValText}
             </span>
           </span>
           <button
@@ -131,8 +135,36 @@ export default function TensorVolume({
           >
             {isAnimated ? 'Pause' : 'Animate'}
           </button>
+          {pinned && (
+            <button
+              type="button"
+              className="inference-volume-toggle"
+              onClick={() => setPinned(null)}
+            >
+              Unpin
+            </button>
+          )}
           {formula && <code className="inference-volume-formula">{formula}</code>}
         </div>
+      </div>
+      <div
+        style={{
+          height: 3,
+          borderRadius: 2,
+          background: '#e2e8f0',
+          overflow: 'hidden',
+          margin: '4px 0 6px',
+        }}
+        aria-hidden="true"
+      >
+        <div
+          style={{
+            width: `${progressPct}%`,
+            height: '100%',
+            background: isAnimated ? '#0284c7' : '#94a3b8',
+            transition: 'width 90ms linear',
+          }}
+        />
       </div>
       <svg
         viewBox={`0 0 ${width} ${height}`}
@@ -141,33 +173,35 @@ export default function TensorVolume({
       >
         {cells.map(({ x, y, value }) => {
           const finite = Number.isFinite(value)
-          const isWaveCell = x === activeCol && y === activeRow
-          const isWaveAxis = !isWaveCell && (x === activeCol || y === activeRow)
+          const focusRow = activeInspect ? activeInspect.y : activeRow
+          const focusCol = activeInspect ? activeInspect.x : activeCol
+          const isWaveCell = x === focusCol && y === focusRow
+          const isWaveAxis = !isWaveCell && (x === focusCol || y === focusRow)
           const zBase = finite ? (value / max) * amplitude : 0
-          const z = isAnimated && isWaveCell && finite ? zBase * 1.12 : zBase
+          const z = (isAnimated || Boolean(activeInspect)) && isWaveCell && finite ? zBase * 1.16 : zBase
           const start = project(x, y, 0)
-          const right = project(x + 0.84, y, 0)
-          const bottom = project(x + 0.84, y + 0.84, 0)
-          const left = project(x, y + 0.84, 0)
+          const right = project(x + 0.86, y, 0)
+          const bottom = project(x + 0.86, y + 0.86, 0)
+          const left = project(x, y + 0.86, 0)
           const a = project(x, y, z)
-          const b = project(x + 0.84, y, z)
-          const c = project(x + 0.84, y + 0.84, z)
-          const d = project(x, y + 0.84, z)
+          const b = project(x + 0.86, y, z)
+          const c = project(x + 0.86, y + 0.86, z)
+          const d = project(x, y + 0.86, z)
           const color =
             value < 0
               ? isWaveCell
-                ? ['#f4b58b', '#d97848', '#a34824']
+                ? ['#fdba74', '#ea580c', '#9a3412']
                 : isWaveAxis
-                  ? ['#e7aa80', '#c47145', '#964928']
-                  : ['#de9d71', '#b56941', '#8c4528']
+                  ? ['#f4b58b', '#d97848', '#a34824']
+                  : ['#e2a176', '#b56941', '#8c4528']
               : isWaveCell
-                ? ['#8be0ea', '#1fa3b3', '#0e6977']
+                ? ['#67e8f9', '#0284c7', '#075985']
                 : isWaveAxis
                   ? ['#75c6d1', '#2c90a1', '#186d7d']
                   : ['#65b6c2', '#318394', '#1c6271']
           const row = tensor.rowLabels?.[y] ?? y
           const column = tensor.columnLabels?.[x] ?? x
-          const isHovered = hovered?.x === x && hovered?.y === y
+          const isHovered = activeInspect?.x === x && activeInspect?.y === y
           const baseFill = !finite
             ? isWaveCell
               ? '#e7d5b5'
@@ -175,16 +209,16 @@ export default function TensorVolume({
                 ? '#dde5e9'
                 : '#d3d9de'
             : isWaveCell
-              ? '#9ee6d4'
+              ? '#99f6e4'
               : isWaveAxis
                 ? '#d2ece6'
                 : y === position
                   ? '#b8e0d7'
                   : '#e8f0f3'
           const baseStroke = isHovered
-            ? '#0a625d'
+            ? '#ea580c'
             : isWaveCell
-              ? '#0f766e'
+              ? '#0284c7'
               : isWaveAxis
                 ? '#438d84'
                 : y === position
@@ -196,7 +230,7 @@ export default function TensorVolume({
               fill={baseFill}
               fillOpacity={z < 0 ? 0.52 : 1}
               stroke={baseStroke}
-              strokeWidth={isHovered || isWaveCell ? '1.6' : isWaveAxis ? '1.1' : '.8'}
+              strokeWidth={isHovered || isWaveCell ? '1.8' : isWaveAxis ? '1.15' : '.8'}
             />
           )
 
@@ -206,8 +240,10 @@ export default function TensorVolume({
               tabIndex={0}
               className={isWaveCell ? 'is-wave-cell' : isWaveAxis ? 'is-wave-axis' : undefined}
               data-wave-state={isWaveCell ? 'active' : isWaveAxis ? 'axis' : 'idle'}
+              style={{ cursor: 'pointer' }}
               onMouseEnter={() => setHovered({ x, y, value })}
               onFocus={() => setHovered({ x, y, value })}
+              onClick={() => setPinned(prev => (prev && prev.x === x && prev.y === y ? null : { x, y, value }))}
             >
               <title>{`Position ${row} · Column ${column} · ${finite ? String(value) : 'masked'}`}</title>
               {z > 0 ? (

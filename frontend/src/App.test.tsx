@@ -19,10 +19,14 @@ vi.mock('./visualization/diagram/Scene3DCanvas', () => ({
       data-reset-trigger={String(props.resetTrigger ?? 0)}
       data-focus-trigger={String(props.focusTrigger ?? 0)}
       data-tokens={props.flowTokens?.map((t: any) => t.text).join('|') ?? ''}
+      data-mode={String(props.mode ?? '')}
     >
       <span data-testid="scene-3d-stage-title">
         {props.flowTimeline?.[props.activeStageIndex]?.title ?? ''}
       </span>
+      <button type="button" data-testid="scene-3d-start-tour" onClick={() => props.onStartTour?.()}>
+        Start Full Tour
+      </button>
       <button
         type="button"
         data-testid="scene-3d-select-attn"
@@ -277,7 +281,7 @@ describe('unified interactive diagram viewer test', () => {
     ).toBeUndefined()
     expect(container.querySelector('.tensor-walkthrough')).toBeNull()
 
-    // Switch to 3D: lazy-loads Scene3DCanvas and renders 3D Flow Simulation Control Bar
+    // Switch to 3D: lazy-loads Scene3DCanvas as a full-model explorer (playback lives in the Full Tour)
     await act(async () => viewButton('3D').click())
     await act(async () => {
       await new Promise(r => setTimeout(r, 25))
@@ -287,56 +291,11 @@ describe('unified interactive diagram viewer test', () => {
     expect(scene3d()).not.toBeNull()
     expect(scene3d().getAttribute('data-preset')).toBe('3')
     expect(scene3d().getAttribute('data-tokens')).toContain('The|capital|of|France|is')
-
-    // Follow Camera defaults to active (true) in 3D mode, and Inspector walkthrough box stays absent
-    expect(scene3d().getAttribute('data-follow-camera')).toBe('true')
-    const followCamBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('.flow-sim-bar button'))
-      .find(el => el.textContent?.includes('Follow Camera'))!
-    expect(followCamBtn.getAttribute('aria-pressed')).toBe('true')
-    expect(container.querySelector('.tensor-walkthrough')).toBeNull()
-
-    // Flow Simulation Bar controls: prompt edit, speed, Play/Pause, Step Next, Follow Camera, Reset
-    const simBar = container.querySelector('.flow-sim-bar')!
-    expect(simBar).not.toBeNull()
-    const promptInput = container.querySelector<HTMLInputElement>('input[aria-label="Simulation prompt"]')!
-    await act(async () => {
-      setNativeInputValue(promptInput, 'Hello neural network')
-    })
-    expect(scene3d().getAttribute('data-tokens')).toContain('Hello|neural|network')
-
-    const stageBeforeStep = Number(scene3d().getAttribute('data-stage-index'))
-    const focusBeforeStep = Number(scene3d().getAttribute('data-focus-trigger'))
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('button[aria-label="Step Next"]')!.click()
-    })
-    expect(Number(scene3d().getAttribute('data-stage-index'))).toBe(stageBeforeStep + 1)
-    expect(Number(scene3d().getAttribute('data-focus-trigger'))).toBeGreaterThan(focusBeforeStep)
-    expect(container.querySelector('.flow-sim-stage-meta')?.textContent).toBeTruthy()
-    expect(container.querySelector('.flow-sim-stage-counter')?.textContent).toContain(`${stageBeforeStep + 2} / `)
-
-    // Numbered stage pill scrubber is removed
-    expect(container.querySelector('.flow-sim-scrubber')).toBeNull()
-    expect(container.querySelectorAll('.flow-sim-chip').length).toBe(0)
-
-    const speed2x = Array.from(container.querySelectorAll<HTMLButtonElement>('.flow-sim-speed-btn'))
-      .find(b => b.textContent === '2×')!
-    await act(async () => speed2x.click())
-    expect(scene3d().getAttribute('data-speed')).toBe('2')
-
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('button[aria-label="Play simulation"]')!.click()
-    })
-    expect(scene3d().getAttribute('data-playing')).toBe('true')
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('button[aria-label="Pause simulation"]')!.click()
-    })
+    expect(scene3d().getAttribute('data-mode')).toBe('explore')
     expect(scene3d().getAttribute('data-playing')).toBe('false')
-
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('button[aria-label="Reset Simulation"]')!.click()
-    })
-    expect(scene3d().getAttribute('data-stage-index')).toBe('0')
-    expect(Number(scene3d().getAttribute('data-reset-trigger'))).toBeGreaterThan(0)
+    expect(scene3d().getAttribute('data-follow-camera')).toBe('false')
+    expect(container.querySelector('.flow-sim-bar')).toBeNull()
+    expect(container.querySelector('.tensor-walkthrough')).toBeNull()
 
     // Clicking a node in Scene3DCanvas syncs with Inspector AND FlowStage
     await act(async () => {
@@ -346,26 +305,27 @@ describe('unified interactive diagram viewer test', () => {
     const stageAfterAttn = Number(scene3d().getAttribute('data-stage-index'))
     expect(stageAfterAttn).toBeGreaterThan(0)
 
-    // 3D stage keyboard shortcuts: Space Play/Pause, ]/[ Step, r Reset
+    // 3D stage keyboard shortcut: r resets the camera
     const stageEl = container.querySelector<HTMLElement>('.interactive-stage.is-spatial')!
-    await act(async () => {
-      stageEl.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }))
-    })
-    expect(scene3d().getAttribute('data-playing')).toBe('true')
-    await act(async () => {
-      stageEl.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true }))
-    })
-    expect(scene3d().getAttribute('data-playing')).toBe('false')
-    expect(Number(scene3d().getAttribute('data-stage-index'))).toBe(stageAfterAttn + 1)
-    await act(async () => {
-      stageEl.dispatchEvent(new KeyboardEvent('keydown', { key: '[', bubbles: true }))
-    })
-    expect(Number(scene3d().getAttribute('data-stage-index'))).toBe(stageAfterAttn)
     const resetBefore = Number(scene3d().getAttribute('data-reset-trigger'))
     await act(async () => {
       stageEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true }))
     })
     expect(Number(scene3d().getAttribute('data-reset-trigger'))).toBeGreaterThan(resetBefore)
+
+    // "Start Full Tour" inside the 3D view opens the tour dialog
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="scene-3d-start-tour"]')!.click()
+    })
+    for (let i = 0; i < 40 && !container.querySelector('dialog.inference-dialog'); i++) {
+      await act(async () => {
+        await new Promise(r => setTimeout(r, 25))
+      })
+    }
+    expect(container.querySelector('dialog.inference-dialog')).not.toBeNull()
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Close tour"]')?.click()
+    })
 
     // Switch back to 2D and toggle attention via keyboard Enter
     await act(async () => viewButton('2D').click())
@@ -396,7 +356,7 @@ describe('unified interactive diagram viewer test', () => {
     }
     expect(container.querySelector('dialog.inference-dialog')).not.toBeNull()
     await act(async () => {
-      container.querySelector<HTMLButtonElement>('button[aria-label="Close live inference"]')?.click()
+      container.querySelector<HTMLButtonElement>('button[aria-label="Close tour"]')?.click()
     })
 
     await act(async () => {
@@ -630,7 +590,7 @@ describe('unified interactive diagram viewer test', () => {
     })
     expect(container.querySelector('.export-menu-dropdown')).toBeNull()
 
-    // Switch to 3D and verify Export 3D label + Native image preset default
+    // Switch to 3D and verify Export 3D label; the image preset now lives in the Full Tour
     const view3dBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('[aria-label="Diagram view"] button'))
       .find(b => b.textContent === '3D')!
     await act(async () => view3dBtn.click())
@@ -638,8 +598,7 @@ describe('unified interactive diagram viewer test', () => {
       await new Promise(r => setTimeout(r, 25))
     })
     expect(exportBtn().textContent).toContain('Export 3D')
-    const imageSelect = container.querySelector<HTMLSelectElement>('#flow-sim-image-preset')!
-    expect(imageSelect.value).toBe('native')
+    expect(container.querySelector('#flow-sim-image-preset')).toBeNull()
 
     // Compare pure Vision vs pure Vision hides LLM-only rows
     await act(async () => container.querySelector<HTMLButtonElement>('.btn-compare')!.click())

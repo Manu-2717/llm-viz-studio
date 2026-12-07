@@ -160,14 +160,25 @@ def main() -> int:
             assert metrics["tourAboveExport"], f"Full Tour should sit above Export 3D: {metrics}"
             assert metrics["canvasW"] > 300 and metrics["canvasH"] > 200, f"Invalid 3D canvas size: {metrics}"
 
-            # 3. Load Qwen3-0.6B 3D Deep, step animation, open Full Tour & Compare
+            # 3. Load Qwen3-0.6B 3D Deep, start the Full Tour from the 3D view, step the 3D walkthrough, open Compare
             page.goto(f"{base_url}?model=Qwen/Qwen3-0.6B&view=3d&preset=3", wait_until="domcontentloaded")
             page.locator(".scene3d-host canvas").wait_for(state="visible", timeout=10000)
             page.wait_for_timeout(450)
-            next_btn = page.get_by_role("button", name="Next")
-            next_btn.click()
-            next_btn.click()
+            assert page.locator(".flow-sim-bar").count() == 0, "Main 3D view should not show the playback bar"
+            page.locator(".scene3d-start-tour").click()
+            tour = page.locator("dialog.inference-dialog")
+            tour.wait_for(state="visible", timeout=8000)
+            tour.locator(".tour3d-stage canvas").wait_for(state="visible", timeout=10000)
+            next_step = tour.get_by_role("button", name="Next step")
+            next_step.click()
+            next_step.click()
+            page.wait_for_timeout(300)
+            assert "Step 3 of" in tour.locator(".inference-step-counter").inner_text()
+            assert tour.get_by_text("Live Tensor Execution").count() == 0
+            tour.get_by_role("tab", name="Summary cards").click()
             page.wait_for_timeout(200)
+            tour.get_by_role("button", name="Close").first.click()
+            page.wait_for_timeout(150)
 
             page.locator(".toolbar-btn-tour").click()
             page.locator("dialog.inference-dialog").wait_for(state="visible", timeout=8000)
