@@ -433,7 +433,7 @@ function buildContent(atlas: AtlasLayout, preset: DetailPreset, dark: boolean): 
     root.add(new THREE.LineSegments(lg, lineMat))
     const label = new THREE.Group()
     const title = createTextPlane(reg, sec.title, { height: 1, color: '#ffffff', bg: sec.color, weight: 750, align: 'left' })
-    const sub = createTextPlane(reg, sec.subtitle, { height: 0.72, color: '#334155', bg: 'rgba(255,255,255,0.92)', weight: 600, align: 'left' })
+    const sub = createTextPlane(reg, sec.subtitle, { height: 0.72, color: dark ? '#cbd5e1' : '#334155', bg: dark ? 'rgba(15,23,42,0.92)' : 'rgba(255,255,255,0.92)', weight: 600, align: 'left' })
     const mats: THREE.MeshBasicMaterial[] = []
     if (title) {
       title.position.set(0, 0.45, 0)

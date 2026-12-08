@@ -116,7 +116,7 @@ function rules(accent: string): string {
   .visionouter { fill: var(--bg-app, #f8fafc); stroke: var(--text-subtle, #64748b); stroke-width: 2.5; }
   .visionblockc { fill: light-dark(#eef2ff, #152147); stroke: #4f46e5; stroke-width: 2.5; }
   .tagdark { fill: #000000; }
-  .tagaccent { fill: ${lineAccent}; }
+  .tagaccent { fill: ${accent}; }
   .flow { stroke: ${INK}; stroke-width: 2.5; fill: none; }
   .flow-dashed { stroke: ${lineAccent}; stroke-width: 2.5; stroke-dasharray: 6 5; fill: none; }
   .flowhead { fill: ${INK}; }
