@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef } from 'react'
+import { useTheme } from './theme'
 import DiagramView from './visualization/diagram/DiagramView'
 import { searchModels } from './shared/api/api'
 import {
@@ -57,6 +58,7 @@ function isFullHfUrl(raw: string): boolean {
 }
 
 export default function App() {
+  const { theme, toggleTheme } = useTheme()
   const [model, setModel] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search)
     const m = params.get('model')
@@ -127,6 +129,10 @@ export default function App() {
         </div>
 
         <nav className="nav-links">
+          <button type="button" className="theme-toggle" onClick={toggleTheme}
+            aria-label="Dark mode" aria-pressed={theme === 'dark'}>
+            {theme === 'dark' ? 'Light mode' : 'Dark mode'}
+          </button>
           <a
             href="#"
             onClick={e => {

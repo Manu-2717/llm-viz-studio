@@ -282,7 +282,7 @@ export function renderSemanticDiagram(
         const midY = (edge.fromY + edge.toY) / 2 + (isHoriz ? -10 : 4)
         const anchor = isHoriz ? 'middle' : 'start'
         g.raw(
-          `<text x="${midX}" y="${midY}" text-anchor="${anchor}" class="mono" font-size="11" font-weight="600" stroke="#ffffff" stroke-width="5" paint-order="stroke" stroke-linejoin="round">${escapeHtml(edge.label)}</text>`
+          `<text x="${midX}" y="${midY}" text-anchor="${anchor}" class="mono" font-size="11" font-weight="600" stroke="var(--bg-surface, #ffffff)" stroke-width="5" paint-order="stroke" stroke-linejoin="round">${escapeHtml(edge.label)}</text>`
         )
       }
     }
@@ -686,34 +686,34 @@ function workspaceStyles(id: string, accent: string): string {
   const routerFill = pillTint(accent, 0.09, '#eff6ff')
   return `
     #${id} .surface { fill: transparent; }
-    #${id} .outer { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.5; }
-    #${id} .blockc { fill: #eef2f7; stroke: #cbd5e1; stroke-width: 1.5; }
-    #${id} .visionouter { fill: #f8fafc; stroke: #c7d2fe; stroke-width: 1.5; }
-    #${id} .visionblockc { fill: #eef2ff; stroke: #a5b4fc; stroke-width: 1.5; }
+    #${id} .outer { fill: var(--bg-surface, #ffffff); stroke: var(--border-strong, #cbd5e1); stroke-width: 1.5; }
+    #${id} .blockc { fill: var(--bg-surface-subtle, #eef2f7); stroke: var(--border-strong, #cbd5e1); stroke-width: 1.5; }
+    #${id} .visionouter { fill: var(--bg-app, #f8fafc); stroke: light-dark(#c7d2fe, #20306f); stroke-width: 1.5; }
+    #${id} .visionblockc { fill: light-dark(#eef2ff, #152147); stroke: light-dark(#a5b4fc, #202e6f); stroke-width: 1.5; }
     #${id} .pill, #${id} .plusc { stroke: #94a3b8; stroke-width: 1.5; }
-    #${id} .pill-norm { fill: #f1f5f9; stroke: #94a3b8; stroke-width: 1.5; }
-    #${id} .pill-act { fill: ${actFill}; stroke: ${actStroke}; stroke-width: 1.5; }
-    #${id} .pill-attn-core { fill: #f0f9ff; stroke: #7dd3fc; stroke-width: 1.5; }
-    #${id} .pill-rope { fill: #f8fafc; stroke: #94a3b8; stroke-width: 1.5; }
-    #${id} .pill-adapter { fill: #f5f3ff; stroke: #c4b5fd; stroke-width: 1.5; }
-    #${id} .pill-router { fill: ${routerFill}; stroke: #60a5fa; stroke-width: 1.6; }
-    #${id} .brace { stroke: #475569; stroke-width: 2.2; fill: none; stroke-linecap: round; }
-    #${id} .attnbox { fill: #164e63; stroke: #164e63; }
-    #${id} .visionbox { fill: #312e81; stroke: #312e81; }
-    #${id} .crossattnbox { fill: #0f766e; stroke: #0f766e; }
-    #${id} .projectorbox { fill: #f5f3ff; stroke: #8b5cf6; stroke-width: 2; }
-    #${id} .fusionbox { fill: #ecfdf5; stroke: #10b981; stroke-width: 2; }
-    #${id} .moepill { fill: #e2e8f0; stroke: #94a3b8; stroke-width: 1.5; }
-    #${id} .router { fill: #164e63; stroke: #164e63; }
-    #${id} .inset, #${id} .inset-accent { fill: #fff; stroke: #94a3b8; stroke-width: 1.5; stroke-dasharray: none; }
-    #${id} .flow { stroke: #475569; pointer-events: none; }
-    #${id} .flow-dashed { stroke: #0f766e; stroke-width: 2.5; stroke-dasharray: 6 5; fill: none; pointer-events: none; }
-    #${id} .flowhead { fill: #475569; pointer-events: none; }
-    #${id} .leader { stroke: #64748b; stroke-width: 1.5; pointer-events: none; }
+    #${id} .pill-norm { fill: var(--bg-surface-subtle, #f1f5f9); stroke: #94a3b8; stroke-width: 1.5; }
+    #${id} .pill-act { fill: light-dark(${actFill}, #1e293b); stroke: ${actStroke}; stroke-width: 1.5; }
+    #${id} .pill-attn-core { fill: light-dark(#f0f9ff, #153347); stroke: #7dd3fc; stroke-width: 1.5; }
+    #${id} .pill-rope { fill: var(--bg-app, #f8fafc); stroke: #94a3b8; stroke-width: 1.5; }
+    #${id} .pill-adapter { fill: light-dark(#f5f3ff, #1d1547); stroke: light-dark(#c4b5fd, #30206f); stroke-width: 1.5; }
+    #${id} .pill-router { fill: light-dark(${routerFill}, #1e293b); stroke: #60a5fa; stroke-width: 1.6; }
+    #${id} .brace { stroke: var(--text-muted, #475569); stroke-width: 2.2; fill: none; stroke-linecap: round; }
+    #${id} .attnbox { fill: #164e63; stroke: light-dark(#164e63, #90c9df); }
+    #${id} .visionbox { fill: #312e81; stroke: light-dark(#312e81, #9896d9); }
+    #${id} .crossattnbox { fill: #0f766e; stroke: light-dark(#0f766e, #90dfd9); }
+    #${id} .projectorbox { fill: light-dark(#f5f3ff, #1d1547); stroke: #8b5cf6; stroke-width: 2; }
+    #${id} .fusionbox { fill: light-dark(#ecfdf5, #15472f); stroke: light-dark(#10b981, #90dfc5); stroke-width: 2; }
+    #${id} .moepill { fill: var(--border-subtle, #e2e8f0); stroke: #94a3b8; stroke-width: 1.5; }
+    #${id} .router { fill: #164e63; stroke: light-dark(#164e63, #90c9df); }
+    #${id} .inset, #${id} .inset-accent { fill: var(--bg-surface, #fff); stroke: #94a3b8; stroke-width: 1.5; stroke-dasharray: none; }
+    #${id} .flow { stroke: var(--text-muted, #475569); pointer-events: none; }
+    #${id} .flow-dashed { stroke: light-dark(#0f766e, #90dfd9); stroke-width: 2.5; stroke-dasharray: 6 5; fill: none; pointer-events: none; }
+    #${id} .flowhead { fill: var(--text-muted, #475569); pointer-events: none; }
+    #${id} .leader { stroke: var(--text-subtle, #64748b); stroke-width: 1.5; pointer-events: none; }
     #${id} .interactive-node { cursor: pointer; }
     #${id} .interactive-node:focus-visible { outline: none; }
     #${id} .interactive-node:is(:hover, :focus-visible, .node-selected) > :is(rect, circle) {
-      stroke: #0e7490; stroke-width: 4;
+      stroke: light-dark(#0e7490, #90cedf); stroke-width: 4;
     }
   `
 }
