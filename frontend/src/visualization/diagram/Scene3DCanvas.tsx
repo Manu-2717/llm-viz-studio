@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useTheme } from '../../theme'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import type { ArchSpec } from '../../engine/spec'
@@ -231,7 +232,7 @@ function applyViewOffset(eng: Engine): void {
   camera.updateProjectionMatrix()
 }
 
-function makeBackgroundTexture(): THREE.Texture | null {
+function makeBackgroundTexture(dark: boolean): THREE.Texture | null {
   if (typeof document === 'undefined') return null
   const c = document.createElement('canvas')
   c.width = 4
@@ -239,8 +240,8 @@ function makeBackgroundTexture(): THREE.Texture | null {
   const ctx = c.getContext('2d')
   if (!ctx) return null
   const g = ctx.createLinearGradient(0, 0, 0, 512)
-  g.addColorStop(0, '#fbfcfe')
-  g.addColorStop(1, '#e9eef5')
+  g.addColorStop(0, dark ? '#0f172a' : '#fbfcfe')
+  g.addColorStop(1, dark ? '#1e293b' : '#e9eef5')
   ctx.fillStyle = g
   ctx.fillRect(0, 0, 4, 512)
   const tex = new THREE.CanvasTexture(c)
@@ -252,7 +253,7 @@ function makeBackgroundTexture(): THREE.Texture | null {
  * Scene content build
  * ---------------------------------------------------------------------------------------------- */
 
-function buildContent(atlas: AtlasLayout, preset: DetailPreset): Content {
+function buildContent(atlas: AtlasLayout, preset: DetailPreset, dark: boolean): Content {
   const reg = new ResourceRegistry()
   const root = new THREE.Group()
   const blocks = new Map<string, BlockRuntime>()
@@ -266,6 +267,7 @@ function buildContent(atlas: AtlasLayout, preset: DetailPreset): Content {
     const basic: THREE.MeshBasicMaterial[] = []
     if (blk.render === 'tensor') {
       mat = createTensorMaterial(reg, blk, detail)
+      mat.uniforms.uBg.value.set(dark ? '#0f172a' : STUDIO_BG)
       mesh = new THREE.Mesh(unitBox, mat)
       mesh.scale.set(blk.dx, blk.dy, blk.dz)
     } else {
@@ -276,7 +278,7 @@ function buildContent(atlas: AtlasLayout, preset: DetailPreset): Content {
             ? createImageTexture(reg, blk.gridRows ?? 14, blk.gridCols ?? 14)
             : createPredictionsTexture(reg, blk.predictions ?? [], blk.stream === 'vision' ? 'Top classes' : 'Next token')
       const front = reg.trackMat(new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, transparent: true }))
-      const side = reg.trackMat(new THREE.MeshBasicMaterial({ color: '#cbd5e1', toneMapped: false, transparent: true }))
+      const side = reg.trackMat(new THREE.MeshBasicMaterial({ color: dark ? '#475569' : '#cbd5e1', toneMapped: false, transparent: true }))
       basic.push(front, side)
       mesh = new THREE.Mesh(unitBox, [side, side, side, side, front, side])
       mesh.scale.set(blk.dx, blk.dy, blk.dz)
@@ -346,7 +348,7 @@ function buildContent(atlas: AtlasLayout, preset: DetailPreset): Content {
 
   const texts: Content['texts'] = []
   for (const t of atlas.texts) {
-    const mesh = createTextPlane(reg, t.text, { height: t.size, color: t.color, weight: t.weight, align: t.align })
+    const mesh = createTextPlane(reg, t.text, { height: t.size, color: dark ? '#' + new THREE.Color(t.color).lerp(new THREE.Color('#ffffff'), 0.6).getHexString() : t.color, weight: t.weight, align: t.align })
     if (!mesh) continue
     mesh.position.set(t.x, t.y, t.z)
     root.add(mesh)
@@ -431,7 +433,7 @@ function buildContent(atlas: AtlasLayout, preset: DetailPreset): Content {
     root.add(new THREE.LineSegments(lg, lineMat))
     const label = new THREE.Group()
     const title = createTextPlane(reg, sec.title, { height: 1, color: '#ffffff', bg: sec.color, weight: 750, align: 'left' })
-    const sub = createTextPlane(reg, sec.subtitle, { height: 0.72, color: '#334155', bg: 'rgba(255,255,255,0.92)', weight: 600, align: 'left' })
+    const sub = createTextPlane(reg, sec.subtitle, { height: 0.72, color: dark ? '#cbd5e1' : '#334155', bg: dark ? 'rgba(15,23,42,0.92)' : 'rgba(255,255,255,0.92)', weight: 600, align: 'left' })
     const mats: THREE.MeshBasicMaterial[] = []
     if (title) {
       title.position.set(0, 0.45, 0)
@@ -496,6 +498,7 @@ function ensureDims(c: Content, rt: BlockRuntime): THREE.Group | null {
  * ---------------------------------------------------------------------------------------------- */
 
 export function Scene3DCanvas(props: Scene3DCanvasProps) {
+  const { theme } = useTheme()
   const {
     spec,
     preset,
@@ -622,8 +625,16 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
     container.appendChild(renderer.domElement)
 
     const scene = new THREE.Scene()
-    const bg = makeBackgroundTexture()
-    if (bg) scene.background = bg
+    let bg: THREE.Texture | null = null
+    const updateBackground = () => {
+      const dark = document.documentElement.dataset.theme === 'dark'
+      bg?.dispose()
+      bg = makeBackgroundTexture(dark)
+      renderer.setClearColor(dark ? '#0f172a' : STUDIO_BG, 1)
+      scene.background = bg
+    }
+    updateBackground()
+    window.addEventListener('themechange', updateBackground)
 
     const camera = new THREE.PerspectiveCamera(34, w / h, 0.5, 6000)
     const controls = new OrbitControls(camera, renderer.domElement)
@@ -1177,6 +1188,7 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
         eng.content = null
       }
       bg?.dispose()
+      window.removeEventListener('themechange', updateBackground)
       renderer.dispose()
       if (renderer.domElement.parentNode === container) container.removeChild(renderer.domElement)
       engineRef.current = null
@@ -1198,7 +1210,7 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
     const eng = engineRef.current
     if (!eng) return
     const old = eng.content
-    const content = buildContent(atlas, preset)
+    const content = buildContent(atlas, preset, theme === 'dark')
     eng.scene.add(content.root)
     eng.content = content
     if (old) {
@@ -1225,7 +1237,7 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
       eng.goal = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [atlas])
+  }, [atlas, theme])
 
   /* -------------------------------- Camera: follow / focus / reset -------------------------------- */
   const focusStage = (force: boolean) => {
@@ -1337,14 +1349,14 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
           height: '100%',
           minHeight: 320,
           padding: 32,
-          background: '#f8fafc',
-          color: '#0f172a',
+          background: 'var(--bg-app, #f8fafc)',
+          color: 'var(--text-main, #0f172a)',
           borderRadius: 8,
           textAlign: 'center',
         }}
       >
         <h3 style={{ margin: '0 0 8px', fontSize: 16 }}>WebGL2 3D Context Unavailable</h3>
-        <p style={{ margin: 0, maxWidth: 460, fontSize: 13, color: '#475569' }}>
+        <p style={{ margin: 0, maxWidth: 460, fontSize: 13, color: 'var(--text-muted, #475569)' }}>
           This browser or headless environment does not expose a WebGL/WebGL2 context. Switch to 2D mode or use Export 3D SVG to inspect the architecture.
         </p>
       </div>
@@ -1353,7 +1365,7 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
 
   const total = Math.max(1, flowTimeline.length)
   return (
-    <div className="scene3d-root" style={{ position: 'relative', width: '100%', height: '100%', minHeight: 320, overflow: 'hidden', background: STUDIO_BG }}>
+    <div className="scene3d-root" style={{ position: 'relative', width: '100%', height: '100%', minHeight: 320, overflow: 'hidden', background: 'var(--bg-app)' }}>
       <div ref={containerRef} className="scene3d-webgl-mount" style={{ width: '100%', height: '100%' }} />
 
       <div ref={captionElRef} className="scene3d-caption" aria-hidden="true" style={{ opacity: 0 }}>
@@ -1522,14 +1534,14 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
             alignItems: 'center',
             justifyContent: 'center',
             padding: 24,
-            background: 'rgba(244, 247, 251, 0.94)',
-            color: '#0f172a',
+            background: 'var(--bg-surface)',
+            color: 'var(--text-main, #0f172a)',
             textAlign: 'center',
             zIndex: 40,
           }}
         >
           <strong style={{ fontSize: 15, marginBottom: 6 }}>WebGL Context Interrupted</strong>
-          <span style={{ fontSize: 12.5, color: '#475569', maxWidth: 420 }}>
+          <span style={{ fontSize: 12.5, color: 'var(--text-muted, #475569)', maxWidth: 420 }}>
             The GPU context was temporarily lost. Waiting for automatic restoration, or switch to 2D view.
           </span>
         </div>
@@ -1556,79 +1568,79 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
         }
         .scene3d-start-tour:hover { transform: translateY(-1px); box-shadow: 0 14px 30px rgba(10,98,93,.38), inset 0 1px 0 rgba(255,255,255,.2); }
         .scene3d-start-tour:active { transform: translateY(0) scale(.98); }
-        .scene3d-explore-hint { font-size: 12px; font-weight: 600; color: #475569; background: rgba(255,255,255,.9); border: 1px solid #dbe2ea; padding: 6px 11px; border-radius: 999px; }
+        .scene3d-explore-hint { font-size: 12px; font-weight: 600; color: var(--text-muted, #475569); background: light-dark(rgba(255,255,255,.9), rgba(15,23,42,.9)); border: 1px solid light-dark(#dbe2ea, #35465a); padding: 6px 11px; border-radius: 999px; }
         .scene3d-caption {
           position: absolute; left: 0; top: 0; z-index: 6; pointer-events: none; max-width: 420px;
           display: flex; flex-direction: column; gap: 4px; align-items: flex-start;
           transition: opacity 0.25s ease;
         }
         .scene3d-caption strong {
-          background: #0f172a; color: #fff; font-size: 14px; font-weight: 800; padding: 5px 11px; border-radius: 8px;
+          background: var(--accent-primary, #0f172a); color: var(--on-primary); font-size: 14px; font-weight: 800; padding: 5px 11px; border-radius: 8px;
           box-shadow: 0 6px 16px rgba(15,23,42,0.18); white-space: nowrap; max-width: 420px; overflow: hidden; text-overflow: ellipsis;
         }
         .scene3d-caption code {
-          background: rgba(240,253,244,0.97); color: #065f46; border: 1px solid #86efac; font: 650 12px ui-monospace, Menlo, monospace;
+          background: light-dark(rgba(240,253,244,0.97), #15472f); color: light-dark(#065f46, #90dfc9); border: 1px solid #86efac; font: 650 12px ui-monospace, Menlo, monospace;
           padding: 4px 9px; border-radius: 7px; max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
         }
         .scene3d-readout {
-          background: #fffbeb; color: #78350f; border: 1px solid #fcd34d; font: 650 11.5px ui-monospace, Menlo, monospace;
+          background: light-dark(#fffbeb, #473d15); color: light-dark(#78350f, #dfad90); border: 1px solid #fcd34d; font: 650 11.5px ui-monospace, Menlo, monospace;
           padding: 4px 9px; border-radius: 7px; max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
         }
         .scene3d-guide {
           position: absolute; top: 12px; left: 12px; bottom: 12px; width: ${GUIDE_W}px;
           display: flex; flex-direction: column; z-index: 10;
-          background: rgba(255,255,255,0.97); border: 1px solid #dbe2ea; border-radius: 14px;
+          background: light-dark(rgba(255,255,255,0.97), rgba(15,23,42,0.97)); border: 1px solid light-dark(#dbe2ea, #35465a); border-radius: 14px;
           box-shadow: 0 18px 40px rgba(15,23,42,0.10), 0 2px 6px rgba(15,23,42,0.05);
-          color: #0f172a; font-size: 13px; overflow: hidden;
+          color: var(--text-main, #0f172a); font-size: 13px; overflow: hidden;
         }
         .sg-top { display: flex; align-items: center; gap: 8px; padding: 12px 14px 8px; }
-        .sg-chapter { font-size: 10.5px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: #0369a1; background: #e0f2fe; padding: 3px 8px; border-radius: 999px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 170px; }
-        .sg-count { font: 600 11px ui-monospace, Menlo, monospace; color: #64748b; margin-left: auto; white-space: nowrap; }
-        .sg-hide { border: 1px solid #e2e8f0; background: #fff; border-radius: 7px; font-size: 11px; font-weight: 600; color: #475569; padding: 3px 8px; cursor: pointer; }
-        .sg-hide:hover { background: #f1f5f9; }
+        .sg-chapter { font-size: 10.5px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: light-dark(#0369a1, #90c3df); background: light-dark(#e0f2fe, #153347); padding: 3px 8px; border-radius: 999px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 170px; }
+        .sg-count { font: 600 11px ui-monospace, Menlo, monospace; color: var(--text-subtle, #64748b); margin-left: auto; white-space: nowrap; }
+        .sg-hide { border: 1px solid var(--border-subtle, #e2e8f0); background: var(--bg-surface, #fff); border-radius: 7px; font-size: 11px; font-weight: 600; color: var(--text-muted, #475569); padding: 3px 8px; cursor: pointer; }
+        .sg-hide:hover { background: var(--bg-surface-subtle, #f1f5f9); }
         .sg-progress { display: flex; gap: 2px; padding: 0 14px 10px; }
-        .sg-progress span { flex: 1; height: 4px; border-radius: 2px; background: #e2e8f0; transition: background 0.25s ease; }
+        .sg-progress span { flex: 1; height: 4px; border-radius: 2px; background: var(--border-subtle, #e2e8f0); transition: background 0.25s ease; }
         .sg-progress span.is-done { background: #7dd3fc; }
         .sg-progress span.is-active { background: #0284c7; }
         .sg-scroll { flex: 1; overflow-y: auto; padding: 2px 16px 12px; }
-        .sg-kicker { font-size: 11.5px; font-weight: 700; color: #64748b; margin-bottom: 2px; }
-        .sg-headline { margin: 0 0 8px; font-size: 18px; line-height: 1.25; font-weight: 800; color: #0f172a; letter-spacing: -0.01em; }
-        .sg-p { margin: 0 0 9px; line-height: 1.55; color: #334155; font-size: 13px; }
-        .sg-analogy { margin: 4px 0 10px; padding: 8px 10px; border-left: 3px solid #f59e0b; background: #fffbeb; color: #78350f; border-radius: 6px; font-size: 12.5px; line-height: 1.45; }
-        .sg-section { margin-top: 12px; padding-top: 10px; border-top: 1px solid #eef2f6; }
+        .sg-kicker { font-size: 11.5px; font-weight: 700; color: var(--text-subtle, #64748b); margin-bottom: 2px; }
+        .sg-headline { margin: 0 0 8px; font-size: 18px; line-height: 1.25; font-weight: 800; color: var(--text-main, #0f172a); letter-spacing: -0.01em; }
+        .sg-p { margin: 0 0 9px; line-height: 1.55; color: var(--text-muted, #334155); font-size: 13px; }
+        .sg-analogy { margin: 4px 0 10px; padding: 8px 10px; border-left: 3px solid #f59e0b; background: light-dark(#fffbeb, #473d15); color: light-dark(#78350f, #dfad90); border-radius: 6px; font-size: 12.5px; line-height: 1.45; }
+        .sg-section { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--bg-surface-subtle, #eef2f6); }
         .sg-label { font-size: 10.5px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: #94a3b8; margin-bottom: 6px; }
-        .sg-legend-row { display: flex; gap: 8px; align-items: flex-start; margin: 5px 0; line-height: 1.4; color: #334155; font-size: 12.5px; }
+        .sg-legend-row { display: flex; gap: 8px; align-items: flex-start; margin: 5px 0; line-height: 1.4; color: var(--text-muted, #334155); font-size: 12.5px; }
         .sg-legend-row i { flex: 0 0 11px; height: 11px; border-radius: 3px; margin-top: 3px; box-shadow: inset 0 0 0 1px rgba(15,23,42,0.15); }
-        .sg-formula { display: block; font: 600 12px ui-monospace, Menlo, monospace; color: #065f46; background: #f0fdf4; border: 1px solid #dcfce7; padding: 7px 9px; border-radius: 7px; white-space: pre-wrap; word-break: break-word; }
-        .sg-shape { margin-top: 6px; font-size: 12px; color: #64748b; }
-        .sg-shape b { font-family: ui-monospace, Menlo, monospace; color: #0f172a; }
+        .sg-formula { display: block; font: 600 12px ui-monospace, Menlo, monospace; color: light-dark(#065f46, #90dfc9); background: light-dark(#f0fdf4, #154724); border: 1px solid light-dark(#dcfce7, #154726); padding: 7px 9px; border-radius: 7px; white-space: pre-wrap; word-break: break-word; }
+        .sg-shape { margin-top: 6px; font-size: 12px; color: var(--text-subtle, #64748b); }
+        .sg-shape b { font-family: ui-monospace, Menlo, monospace; color: var(--text-main, #0f172a); }
         .sg-tokens { display: flex; flex-wrap: wrap; gap: 5px; }
-        .sg-token { display: inline-flex; flex-direction: column; align-items: center; border: 1px solid #cbd5e1; border-radius: 7px; padding: 3px 8px; background: #f8fafc; }
+        .sg-token { display: inline-flex; flex-direction: column; align-items: center; border: 1px solid var(--border-strong, #cbd5e1); border-radius: 7px; padding: 3px 8px; background: var(--bg-app, #f8fafc); }
         .sg-token b { font-size: 13px; }
-        .sg-token small { font: 600 10px ui-monospace, Menlo, monospace; color: #0369a1; }
+        .sg-token small { font: 600 10px ui-monospace, Menlo, monospace; color: light-dark(#0369a1, #90c3df); }
         .sg-bar { display: grid; grid-template-columns: 82px 1fr 46px; gap: 8px; align-items: center; margin: 4px 0; font-size: 12px; }
         .sg-bar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-        .sg-bar div { height: 9px; background: #f1f5f9; border-radius: 5px; overflow: hidden; }
+        .sg-bar div { height: 9px; background: var(--bg-surface-subtle, #f1f5f9); border-radius: 5px; overflow: hidden; }
         .sg-bar div i { display: block; height: 100%; border-radius: 5px; }
-        .sg-bar em { font: normal 600 11px ui-monospace, Menlo, monospace; color: #475569; text-align: right; }
-        .sg-foot { padding: 9px 14px; border-top: 1px solid #eef2f6; font-size: 11.5px; color: #64748b; background: #f8fafc; line-height: 1.4; }
-        .sg-keys { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-bottom: 6px; font-size: 10.5px; font-weight: 600; color: #334155; }
+        .sg-bar em { font: normal 600 11px ui-monospace, Menlo, monospace; color: var(--text-muted, #475569); text-align: right; }
+        .sg-foot { padding: 9px 14px; border-top: 1px solid var(--bg-surface-subtle, #eef2f6); font-size: 11.5px; color: var(--text-subtle, #64748b); background: var(--bg-app, #f8fafc); line-height: 1.4; }
+        .sg-keys { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-bottom: 6px; font-size: 10.5px; font-weight: 600; color: var(--text-muted, #334155); }
         .sg-keys span { display: inline-flex; align-items: center; gap: 4px; }
         .sg-keys i { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
         .sg-keys .sg-orange { width: 12px; height: 3px; border-radius: 1px; background: #ff9a42; }
-        .sg-show { position: absolute; top: 12px; left: 12px; z-index: 10; border: 1px solid #cbd5e1; background: rgba(255,255,255,0.96); border-radius: 999px; padding: 7px 14px; font-size: 12px; font-weight: 700; color: #0f172a; cursor: pointer; box-shadow: 0 6px 16px rgba(15,23,42,0.08); max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .sg-legend { position: absolute; right: 12px; bottom: 12px; z-index: 8; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px 12px; max-width: 560px; padding: 7px 12px; border-radius: 10px; background: rgba(255,255,255,0.93); border: 1px solid #dbe2ea; box-shadow: 0 4px 12px rgba(15,23,42,0.06); font-size: 11px; font-weight: 600; color: #334155; pointer-events: none; }
+        .sg-show { position: absolute; top: 12px; left: 12px; z-index: 10; border: 1px solid var(--border-strong, #cbd5e1); background: light-dark(rgba(255,255,255,0.96), rgba(15,23,42,0.96)); border-radius: 999px; padding: 7px 14px; font-size: 12px; font-weight: 700; color: var(--text-main, #0f172a); cursor: pointer; box-shadow: 0 6px 16px rgba(15,23,42,0.08); max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .sg-legend { position: absolute; right: 12px; bottom: 12px; z-index: 8; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px 12px; max-width: 560px; padding: 7px 12px; border-radius: 10px; background: light-dark(rgba(255,255,255,0.93), rgba(15,23,42,0.93)); border: 1px solid light-dark(#dbe2ea, #35465a); box-shadow: 0 4px 12px rgba(15,23,42,0.06); font-size: 11px; font-weight: 600; color: var(--text-muted, #334155); pointer-events: none; }
         .sg-legend span { display: inline-flex; align-items: center; gap: 5px; }
         .sg-legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
         .sg-legend .sg-orange { width: 14px; height: 3px; border-radius: 1px; background: #ff9a42; }
-        .sg-legend-note { color: #64748b; font-weight: 500; }
-        .scene3d-tooltip { position: absolute; width: 300px; padding: 10px 12px; border-radius: 10px; background: #ffffff; border: 1px solid #cbd5e1; box-shadow: 0 14px 30px rgba(15,23,42,0.16); color: #0f172a; pointer-events: none; font-size: 12px; z-index: 30; }
+        .sg-legend-note { color: var(--text-subtle, #64748b); font-weight: 500; }
+        .scene3d-tooltip { position: absolute; width: 300px; padding: 10px 12px; border-radius: 10px; background: var(--bg-surface, #ffffff); border: 1px solid var(--border-strong, #cbd5e1); box-shadow: 0 14px 30px rgba(15,23,42,0.16); color: var(--text-main, #0f172a); pointer-events: none; font-size: 12px; z-index: 30; }
         .st-head { display: flex; align-items: center; gap: 7px; margin-bottom: 3px; }
         .st-head i { width: 10px; height: 10px; border-radius: 3px; }
         .st-head strong { font-size: 13px; }
-        .st-shape { font: 700 11.5px ui-monospace, Menlo, monospace; color: #047857; margin-bottom: 3px; }
-        .st-cell { font: 600 11px ui-monospace, Menlo, monospace; color: #b45309; margin-bottom: 4px; }
-        .st-desc { color: #475569; line-height: 1.45; }
+        .st-shape { font: 700 11.5px ui-monospace, Menlo, monospace; color: light-dark(#047857, #90dfc9); margin-bottom: 3px; }
+        .st-cell { font: 600 11px ui-monospace, Menlo, monospace; color: light-dark(#b45309, #dfb290); margin-bottom: 4px; }
+        .st-desc { color: var(--text-muted, #475569); line-height: 1.45; }
         @media (max-width: 900px) { .sg-legend { display: none; } }
       `}</style>
     </div>
@@ -1645,13 +1657,13 @@ function AttentionHeatmap({ matrix }: { matrix: NonNullable<FlowStage['attention
   return (
     <svg width={labelW + n * cell + 2} height={n * cell + 40} role="img" aria-label="Attention weights heatmap" style={{ display: 'block' }}>
       {cols.map((c, j) => (
-        <text key={`c${j}`} x={labelW + j * cell + cell / 2} y={12} fontSize={9.5} textAnchor="middle" fill="#64748b">
+        <text key={`c${j}`} x={labelW + j * cell + cell / 2} y={12} fontSize={9.5} textAnchor="middle" fill="var(--text-subtle, #64748b)">
           {c.trim().slice(0, 5)}
         </text>
       ))}
       {Array.from({ length: n }, (_, i) => (
         <g key={i}>
-          <text x={labelW - 5} y={20 + i * cell + cell / 2 + 3} fontSize={10} textAnchor="end" fill="#334155" fontWeight={600}>
+          <text x={labelW - 5} y={20 + i * cell + cell / 2 + 3} fontSize={10} textAnchor="end" fill="var(--text-muted, #334155)" fontWeight={600}>
             {(rows[i] ?? `t${i}`).trim().slice(0, 8)}
           </text>
           {Array.from({ length: n }, (_, j) => {
