@@ -1,0 +1,95 @@
+# Core Architecture (`config.json` Parsing, Verification & Backend Parity)
+
+This document describes the core pipeline that converts a Hugging Face repository ID or raw `config.json` + SafeTensors header inventory into an `ArchSpec`, verified `ArchGraph`, and consistent frontend/backend outputs.
+
+---
+
+## 1. End-to-End Data Flow
+
+```text
+User Input (HF URL or org/repo)
+  │
+  ├─► shared/api/api.ts: fetchArchSpec() & searchModels()
+  │     ├─ GET https://huggingface.co/{id}/raw/main/config.json
+  │     └─ Abort-safe in-memory Promise cache (evicts rejected/aborted calls)
+  │
+  ├─► engine/spec.ts: parseConfig(cfg, name)
+  │     └─ Modality dispatch: Pure Vision | VLM | Text LLM -> ArchSpec
+  │
+  ├─► graph/tensors.ts: fetchInventory(id)
+  │     ├─ Check model.safetensors.index.json -> per-shard bounded Range (8 bytes + JSON header only)
+  │     ├─ Single-file fallback -> model.safetensors bounded Range (aborts HTTP 200 stream)
+  │     └─ No full weight tensors downloaded
+  │
+  ├─► graph/mapping.ts: annotate(tensors)
+  │     └─ Regex matcher -> (component, layer, module, category, expert, visionStage)
+  │
+  ├─► engine/spec.ts: verifySpecAgainstTensors(spec, tensors, coverage)
+  │     └─ Cross-checks tied embeddings, QK-Norm, KV dtype, patch_embed shape, CLS, fused QKV, MoE
+  │
+  └─► graph/topology.ts: buildGraph(name, spec, tensors, ...)
+        └─ Canonical hierarchical ArchGraph (Levels 0..3) + JSON/DOT export
+```
+
+---
+
+## 2. Frontend API Layer & Bounded Range Inspection
+
+- **`frontend/src/shared/api/api.ts`:**
+  - `searchModels(query, signal)` queries `https://huggingface.co/api/models?search=...&limit=8&full=false`.
+  - `classifyHttpError` maps HTTP `401` (auth/gated), `403` (forbidden), and `404` (`config.json` missing) into typed `HuggingFaceApiError` instances.
+  - StrictMode-safe Promise caching evicts aborted or failed fetches and uses `raceWithAbort` so unmounting components do not poison shared cache slots.
+- **`frontend/src/graph/tensors.ts`:**
+  - Reads `model.safetensors.index.json` when present (avoiding unnecessary 404 probes on `model.safetensors`).
+  - Fetches the 8-byte little-endian `uint64` header length via `Range: bytes=0-7`, then fetches only the SafeTensors JSON header bytes. If a server ignores `Range` and responds with HTTP `200`, the stream is aborted immediately instead of pulling multi-GB weights.
+  - Tracks inspection coverage (`shardsTotal`, `shardsInspected`, `shardsNotInspected`) so partial inspections are reported honestly (`Partial Shards`) rather than marked full-verified.
+
+---
+
+## 3. Config Normalization (`engine/spec.ts` / `backend/app/engine/spec.py`)
+
+### Modality Detection Order (`parseConfig`)
+1. **Dual-Encoder Check:** `CLIPModel`, `SiglipModel`, `Siglip2Model` (without `ForConditionalGeneration` / `Chat`) are classified as Pure Vision (`modality = 'vision'`) showing the Vision Encoder.
+2. **Pure Vision Check:** Matches `VISION_MODEL_TYPES`, `VISION_ARCHITECTURES`, or top-level `image_size` + `patch_size` without text vocab/sub-config.
+3. **VLM Check:** Configs with `vision_config` **plus** `text_config` / `llm_config` (or top-level `vocab_size` + `hidden_size`) -> `modality = 'vlm'`. Wraps `parseVisionConfig`, `parseTextSpec`, `parseProjectorConfig`, and `parseFusionConfig`, summing text + vision + projector + cross-attention parameters.
+4. **Text LLM Fallback:** Unwraps `text_config` / `llm_config` if nested while preserving top-level `architectures`, `model_type`, `tie_word_embeddings`, `vocab_size`, and `torch_dtype`, then parses via `parseTextSpec`.
+
+### Key Parameter & Architecture Derivations
+- **Attention Kind (`AttentionKind`):**
+  - `MLA` when `kv_lora_rank` is present (DeepSeek-V2/V3).
+  - `MQA` when `num_kv_heads === 1`.
+  - `GQA` when `1 < num_kv_heads < num_heads`.
+  - `MHA` otherwise.
+- **MoE (`MoE` interface & `isLayerMoe`):**
+  - Supports `num_experts`, `n_routed_experts`, `num_local_experts`, `moe_num_experts`.
+  - Respects `first_k_dense_replace`, `decoder_sparse_step`, and `mlp_only_layers` (`dense_layers`) so `active_params` counts only `experts_per_tok` routed + `shared_experts` per MoE layer while `total_params` counts all routed experts.
+- **Normalization Mode (`norm_mode`):**
+  - `'parallel'`: Falcon (`parallel_attn`), GPT-NeoX/Pythia (`use_parallel_residual !== false`), GPT-J, CodeGen, Phi-1/2 (`phi`), Cohere.
+  - `'post'`: `olmo2` (`POST_NORM_MODEL_TYPES`).
+  - `'sandwich'`: `gemma2`, `gemma3`, `gemma3_text` (`SANDWICH_NORM_MODEL_TYPES`).
+  - `'pre'`: default pre-normalization across modern decoders.
+- **KV Cache per Token:** Calculated from `num_layers`, `num_kv_heads`, `head_dim` (or `kv_lora_rank + qk_rope_head_dim` for MLA), `kv_cache_dtype` (`BF16`/`F16`/`F32`/`FP8`), factoring in hybrid layer counts when applicable.
+
+---
+
+## 4. SafeTensors Verification & Canonical Graph (`graph/`)
+
+- **`mapping.ts` / `mapping.py` (`annotate` / `map_tensor_full`):**
+  - Classifies quantization scale tensors (`weight_scale_inv`) into category `'quant_scale'` (excluded from parameter summation so FP8 scale matrices do not double-count weights).
+  - Matches Vision tower prefixes (`vision_tower.`, `vision_model.`, `visual.`, `vit.`, `dinov2.`), Projector prefixes (`multi_modal_projector.`, `visual.merger.`, `mlp1.`), Cross-Attention prefixes (`cross_attn.*`, `cross_attn_*_gate`), Standard/Fused Attention (`q/k/v/o_proj`, `qkv_proj`, `c_attn`, MLA `q_a/b_proj` & `kv_a/b_proj`), Fused/SwiGLU/MLP projections, and Sparse/Mixtral/Stacked-3D MoE experts.
+  - Any unrecognized tensor retains its exact shard/shape in category `'unknown'` (`unmapped`).
+- **`verifySpecAgainstTensors` (`spec.ts` / `spec.py`):**
+  - Reconciles inferred config flags against actual tensors (tied `lm_head` existence, actual `dtype` from inspected KV/Q projection shards, actual `q_norm` presence and per-head vs full-hidden shape, `o_proj` bias, Vision `conv2d`/`conv3d` patch kernel dimensions, CLS token presence, and fused QKV).
+  - Sets `spec.verification.status` (`'verified' | 'partial' | 'mismatch' | 'unverified'`).
+
+---
+
+## 5. FastAPI Parity Backend (`backend/app/`)
+
+- Optional local API (`uvicorn app.main:app --port 8000` from `backend/` or `./start.sh`) with in-memory TTL cache (`CACHE_TTL`) and per-worker IP rate limiting (`RATE_LIMIT_PER_MIN`):
+  - `GET /api/v1/health`
+  - `GET /api/v1/models/search`
+  - `GET /api/v1/models/architecture` — returns `ArchSpec` JSON matching frontend `spec.ts`.
+  - `GET /api/v1/models/diagram` & `GET /api/v1/models/download` — SVG & CairoSVG PNG exports.
+  - `GET /api/v1/models/graph`, `/tensors`, `/graph/download` — canonical graph & verified tensor inventory.
+- **Parity Requirement:** Every fixture in `backend/tests/fixtures/*.json` should produce matching `modality`, layer counts, `active_params`, projector kinds, and tensor counts between `backend/app/` (`pytest`) and `frontend/src/` (`vitest`).
