@@ -1,4 +1,4 @@
-# Vendored & modified from llmviz (Apache-2.0, h9-tec/llmviz); see THIRD_PARTY_NOTICES.md. Renamed to LLMViz Studio engine.
+# Vendored & modified from llmviz (Apache-2.0, h9-tec/llmviz); see NOTICE and LICENSE. Renamed to LLMViz Studio engine.
 """Minimal SVG builder — a list of elements and f-strings. No dependency, full control."""
 
 from __future__ import annotations

@@ -1,4 +1,6 @@
 LLMViz Studio
-Diagram generation reuses llmviz by Hesham Haroon (h9-tec/llmviz), Apache-2.0.
-https://github.com/h9-tec/llmviz
-LLMViz Studio is not the official website of llmviz.
+Portions of backend/app/engine/ (spec.py, fetch.py, gguf.py, render/) reuse and modify
+llmviz by Hesham Haroon (https://github.com/h9-tec/llmviz), licensed under the Apache License 2.0 (see LICENSE).
+Modifications include package renaming (app.engine), LLMViz Studio branding/scope identifiers,
+and extended vision, VLM, and SafeTensors parity support.
+LLMViz Studio is not affiliated with or an official website of the upstream project.

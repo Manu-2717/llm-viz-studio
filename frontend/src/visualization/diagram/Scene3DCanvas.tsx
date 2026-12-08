@@ -1493,7 +1493,7 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
               Watch Live Explanation
             </button>
           )}
-          <span className="scene3d-explore-hint">Drag to orbit, scroll to zoom into any tensor, hover a cell to see what feeds it.</span>
+          <span className="scene3d-explore-hint">Left-drag orbit · Right-drag or Shift+drag pan · Scroll zoom · Hover cell</span>
         </div>
       )}
 

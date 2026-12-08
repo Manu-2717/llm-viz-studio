@@ -1,5 +1,5 @@
 # Vendored & modified from llmviz by Hesham Haroon (Apache-2.0, https://github.com/h9-tec/llmviz).
-# Licensed under Apache-2.0; see NOTICE / THIRD_PARTY_NOTICES.md. Modifications: renamed to LLMViz Studio engine (app.engine), branding/scope ids updated.
+# Licensed under Apache-2.0; see NOTICE and LICENSE. Modifications: renamed to LLMViz Studio engine (app.engine), branding/scope ids updated.
 """Read GGUF metadata (header only, never weights) and map it to a config.json-like dict.
 
 Covers: local .gguf files, Ollama-installed models (ollama:<name>), and remote GGUF URLs

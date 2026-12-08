@@ -1,5 +1,5 @@
 # Vendored & modified from llmviz by Hesham Haroon (Apache-2.0, https://github.com/h9-tec/llmviz).
-# Licensed under Apache-2.0; see NOTICE / THIRD_PARTY_NOTICES.md. Modifications: renamed to LLMViz Studio engine (app.engine), branding/scope ids updated.
+# Licensed under Apache-2.0; see NOTICE and LICENSE. Modifications: renamed to LLMViz Studio engine (app.engine), branding/scope ids updated.
 """Normalize a HuggingFace config.json into an ArchSpec and estimate parameter counts."""
 
 from __future__ import annotations

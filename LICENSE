@@ -201,4 +201,4 @@
    See the License for the specific language governing permissions and
    limitations under the License.
 
-LLMViz Studio application code is licensed under Apache-2.0. The diagram engine in backend/app/engine/ is based on llmviz (Apache-2.0); see NOTICE and THIRD_PARTY_NOTICES.md.
+LLMViz Studio application code is licensed under Apache-2.0. The diagram engine in backend/app/engine/ is based on llmviz (Apache-2.0); see NOTICE.
