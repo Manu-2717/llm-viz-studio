@@ -23,8 +23,8 @@ Transform Hugging Face model configurations and SafeTensors checkpoints into acc
   - Accessible via the **Watch Live Explanation** card at the top-right corner of the 2D/3D canvas. Switches seamlessly between **3D walkthrough** and **Step cards** (`TourStepVisual`) on a shared timeline with chapter navigation, editable prompt & image resolution presets (`Native`, `224x224`, `384x384`, `Dynamic`), `Play`/`Pause` (freezing both step progression and 3D shader/pulse animations), `Step Back`/`Next`, `0.5x`/`1x`/`2x` speed, smooth sliding camera tracking across layer cascades, attention heatmaps, MoE routing bars, and keyboard shortcuts (`Space`, `Left`/`Right`, `Esc`).
 - **SafeTensors HTTP Range Verification (Zero Fabrication)**:
   - Inspects `model.safetensors` / `model.safetensors.index.json` headers via bounded Range requests (aborting HTTP 200 full-file streams) and surfaces explicit confidence badges (`SafeTensors Verified`, `Partial Shards`, `Mismatch Warning`, `Config Estimate`).
-- **Focus Mode, Full-Tree Search, Compare & 2D/3D Export**:
-  - Isolate subsystems in Focus Mode (synced across layer switches), search across collapsed and MoE/MLA/Vision/Projector nodes, find Hugging Face models in Compare and compare compatible LLM, VLM, and Vision architectures side-by-side, share exact view URLs, and export SVG or high-DPI PNG from Presets 1-3 or your active 2D/3D workspace.
+- **Focus Mode, Full-Tree Search, Compare, Theme & 2D/3D Export**:
+  - Isolate subsystems in Focus Mode (synced across layer switches), search across collapsed and MoE/MLA/Vision/Projector nodes, find Hugging Face models in Compare and compare compatible LLM, VLM, and Vision architectures side-by-side, switch seamlessly between system-aware Light and Dark modes (persisted across tabs and applied before first paint), share exact view URLs, and export SVG or high-DPI PNG from Presets 1-3 or your active 2D/3D workspace.
 
 ## Quick Start (Development)
 

@@ -13,7 +13,7 @@ This document explains how **LLMViz Studio** constructs and renders interactive 
 | `frontend/src/engine/semantic/layout.ts` | Computes coordinates for Standard/MLA/Parallel/Post/Sandwich LLM, Pure Vision, Concat VLM, Cross-Attn VLM, Focus Mode, and stacked right-hand `MagnifiedInset` panels | `computeDiagramLayout` |
 | `frontend/src/engine/semantic/render.ts` | Emits interactive `<svg>` string with curly braces, semantic pill styling, orthogonal rounded wires + halo wire labels, MoE inset, and clean VLM corridor routing | `renderSemanticDiagram` |
 | `frontend/src/engine/render/svg.ts` | Low-level SVG vector builder (`rect`, `text`, `richText`, `arrow`, `leader`, `plusNode`, `otimesNode`, `curlyBrace`, `fmtParams`) | `SVG` class & primitives |
-| `frontend/src/engine/render/tokens.ts` | Model-family color accents (`accentFor`), cohesive non-yellow pill tint helper (`pillTint`), light canvas stylesheet rules (`stylesheet`) | Theme tokens & CSS |
+| `frontend/src/engine/render/tokens.ts` | Model-family color accents (`accentFor`), cohesive non-yellow pill tint helper (`pillTint`), theme-aware SVG CSS (`stylesheet` using CSS variables + `light-dark(...)` with light fallbacks) | Theme tokens & CSS |
 
 ---
 
@@ -35,12 +35,12 @@ This document explains how **LLMViz Studio** constructs and renders interactive 
 
 ## 3. Visual Standards & Anti-Overlap Rules
 
-1. **Cohesive Non-Yellow Palette (`tokens.ts`, `render.ts`):**
+1. **Cohesive Non-Yellow Palette & Theme Support (`tokens.ts`, `render.ts`):**
    - Never hardcode bright yellow (`#fef9c3` / `#fffbeb` / `#eab308`) for activation or attention-core pills.
-   - Use `pillTint(accent, weight)` so `.pill-act` and `.pill-router` harmonize subtly with each model's own family accent (`coral`, `violet`, `teal`, `amber`, etc.), `.pill-attn-core` uses cool ice-cyan (`#f0f9ff`) matching `.attnbox`, `.pill-norm` uses neutral slate (`#f1f5f9`), and Linear/Projection pills remain clean `#ffffff`.
+   - Use `pillTint(accent, weight)` so `.pill-act` and `.pill-router` harmonize subtly with each model's own family accent (`coral`, `violet`, `teal`, `amber`, etc.), `.pill-attn-core` uses cool ice-cyan (`light-dark(#f0f9ff, #153347)`), `.pill-norm` uses `var(--bg-surface-subtle, #f1f5f9)`, and Linear/Projection pills use `var(--bg-surface, #ffffff)` so both light and dark modes stay crisp while preserving `#ffffff` fallbacks for standalone vector exports. Keep `.tagdark` (`#000000`) and `.tagaccent` (`${accent}`) dark enough for `.white` (`#ffffff`) badge text even on `#000000`-accent MoE models.
 2. **Unobstructed Internal Attention & SwiGLU Wiring (`layoutAttentionInternals`, `drawDetailEdges`):**
    - Align `scoresLn` and `softmaxLn` (`cx - 105`, `w = 420`) with `ropeLn`/`qkNormLn` (`cx - 105`), and wire `vLn` (`cx + 212`) straight vertically into `ctxLn` (`vTarget.cx + 212`), keeping **>= 100 px clear** of `Scaled Dot-Product` and `Causal Mask + Softmax`.
-   - `drawDetailEdges` draws rounded orthogonal elbows and renders edge labels (`Q`, `K`, `V`, `Attn Matrix`, `Normalized Q, K`) with a white `#ffffff` halo (`paint-order="stroke"`).
+   - `drawDetailEdges` draws rounded orthogonal elbows and renders edge labels (`Q`, `K`, `V`, `Attn Matrix`, `Normalized Q, K`) with a surface halo (`stroke="var(--bg-surface, #ffffff)"`, `paint-order="stroke"`).
 3. **Non-Crossing VLM Left-Tower Inset Leaders (`render.ts`):**
    - For right-column insets (`!isVlmLeftTower`), draw subtle `0.022` fill trapezoid wedges + straight corner leaders.
    - For left-tower VLM insets (`spec.modality === 'vlm' && inset.sourceX < 600` — Projector, Vision Attn, Vision FFN), **do not** draw diagonal trapezoids across the Text tower. Route staggered orthogonal dashed leaders (`gutterX` or left-margin bypass -> `corridorY` below `rightTowerClearY` -> `rightLaneX`) cleanly around the Text tower.

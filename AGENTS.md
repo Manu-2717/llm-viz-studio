@@ -11,7 +11,7 @@ The production web app runs **100% client-side in the browser** (`frontend/`) wi
 | Area | Path | Responsibility |
 | --- | --- | --- |
 | Root Scripts & Config | `package.json`, `scripts/pre_pr_check.sh`, `scripts/check_repo_hygiene.py`, `scripts/e2e_webgl_smoke.py` | Workspace commands, hygiene/bundle checks, Chromium WebGL2 smoke suite |
-| Frontend App Shell | `frontend/src/App.tsx`, `frontend/src/style.css` | Landing page, HF search & curated presets (`EXAMPLES`), quick model switcher, routing |
+| Frontend App Shell | `frontend/index.html`, `frontend/src/App.tsx`, `frontend/src/theme.ts`, `frontend/src/style.css` | Landing page, pre-paint theme bootstrap & toggle, HF search & presets (`EXAMPLES`), routing |
 | HF API & Range Fetch | `frontend/src/shared/api/api.ts`, `frontend/src/graph/tensors.ts` | HF search, `config.json` fetch, bounded SafeTensors Range header inspector, error classification |
 | Core Spec & Verification | `frontend/src/engine/spec.ts`, `frontend/src/shared/model-metadata/types.ts` | Normalizes `config.json` -> `ArchSpec`, parameter/KV-cache math, SafeTensors verification |
 | Tensor Mapping & Graph | `frontend/src/graph/mapping.ts`, `frontend/src/graph/topology.ts`, `frontend/src/graph/export.ts` | Maps SafeTensors weight names to modules, emits canonical `ArchGraph`, SVG/PNG exports |
@@ -60,6 +60,7 @@ Read the relevant guide(s) **before** modifying a subsystem:
 | Edit 2D diagram layout, colors, or labels | `frontend/src/engine/semantic/tree.ts`, `layout.ts`, `render.ts`, `engine/render/tokens.ts` | `docs/DIAGRAMS_2D.md` |
 | Add/edit 3D block layouts or animators | `frontend/src/visualization/diagram/atlas/` (`builtins.ts`, `animators.ts`, `topologies.ts`, `sections.ts`) | `docs/DIAGRAMS_3D_AND_TOUR.md`, `frontend/src/visualization/diagram/atlas/README.md` |
 | Fix 3D WebGL2 shaders, camera, or Pause clock | `frontend/src/visualization/diagram/Scene3DCanvas.tsx`, `scene3dModels.ts` | `docs/DIAGRAMS_3D_AND_TOUR.md` |
+| Edit UI theme, dark mode, or shared tokens | `frontend/index.html`, `frontend/src/theme.ts`, `frontend/src/style.css`, `engine/render/tokens.ts`, `Scene3DCanvas.tsx`, `inference/inference.css` | `docs/DIAGRAMS_2D.md`, `docs/DIAGRAMS_3D_AND_TOUR.md`, `README.md` |
 | Edit Live Explanation dialog, Step cards, or Compare | `frontend/src/visualization/inference/`, `DiagramView.tsx`, `style.css`, `flowSimulation.ts` | `docs/DIAGRAMS_3D_AND_TOUR.md`, `README.md` |
 
 ---

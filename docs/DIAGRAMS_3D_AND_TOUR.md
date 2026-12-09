@@ -26,12 +26,13 @@ Rather than hardcoding model branches inside the WebGL loop, the 3D builder uses
 
 ## 2. WebGL2 Rendering & Camera Controls (`Scene3DCanvas.tsx`, `scene3dModels.ts`)
 
-### Custom `THREE.GLSL3` Tensor Shader
+### Custom `THREE.GLSL3` Tensor Shader & Live Theme Sync
 - Each tensor block uses `createTensorMaterial` (`scene3dModels.ts`) rendering:
   - Zoom-adaptive grid lines every `1`, `16`, and `256` cells (`orange` major markers).
   - Signed pseudo-random activation/weight dot glyphs inside cells.
   - Attention mask hatching (`MASK.causal`, `MASK.sliding`, `MASK.prefix`, `MASK.windowed`, `MASK.bidir`).
-  - Dynamic animation uniforms: `uFill` (sweep progress), `uBandA` / `uBandB` (highlighted row/column operand bands), and `uFocusCell` (hovered cell).
+  - Dynamic animation uniforms: `uFill` (sweep progress), `uBandA` / `uBandB` (highlighted row/column operand bands), `uFocusCell` (hovered cell), and theme-synced `uBg` (`#0f172a` in dark mode, `STUDIO_BG` in light mode).
+- `Scene3DCanvas` subscribes to `themechange` and `[atlas, theme]` to update WebGL `clearColor`, background gradient textures, `uBg` uniforms, 3D text planes, and section subtitle pills cleanly without snapping the camera (`prevSpecRef.current !== spec`).
 
 ### Camera Navigation, Orbit & Screen-Space Panning
 - Powered by Three.js `OrbitControls` with:
@@ -56,7 +57,7 @@ Rather than hardcoding model branches inside the WebGL loop, the 3D builder uses
 ## 3. Watch Live Explanation (`visualization/inference/` & `flowSimulation.ts`)
 
 - **Entry Point (`DiagramView.tsx` & `style.css`):**
-  - Floating **`.stage-live-cta`** white card (`46px` tall, `#ffffff` background, `#cbd5e1` border, teal play triangle icon, `"Watch Live Explanation"` label) positioned at `top: 16px; right: 16px` inside `.interactive-stage` in both **2D** and **3D** views (`stopPropagation` prevents canvas pan interference).
+  - Floating **`.stage-live-cta`** card (`46px` tall, theme-aware `var(--bg-surface, #ffffff)` background, `var(--border-strong, #cbd5e1)` border, teal play triangle icon, `"Watch Live Explanation"` label) positioned at `top: 16px; right: 16px` inside `.interactive-stage` in both **2D** and **3D** views (`stopPropagation` prevents canvas pan interference).
 - **Shared Timeline (`flowSimulation.ts` + `InferenceWalkthrough.tsx`):**
   - `buildFlowTimeline(spec, tokens, preset, visionGrid, ...)` produces sequential stages (`FlowStage[]`), each carrying real dimensions, tensor formulas, attention mask matrices (`FlowAttentionMatrix`), illustrative MoE routing (`FlowMoeRouting`), or top predictions (`FlowPrediction`).
   - `InferenceWalkthrough.tsx` runs ONE shared step index (`idx`), `playing` state, and playback speed (`0.5x`, `1x`, `2x`) across:
