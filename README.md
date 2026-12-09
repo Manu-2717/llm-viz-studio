@@ -24,7 +24,7 @@ Transform Hugging Face model configurations and SafeTensors checkpoints into acc
 - **SafeTensors HTTP Range Verification (Zero Fabrication)**:
   - Inspects `model.safetensors` / `model.safetensors.index.json` headers via bounded Range requests (aborting HTTP 200 full-file streams) and surfaces explicit confidence badges (`SafeTensors Verified`, `Partial Shards`, `Mismatch Warning`, `Config Estimate`).
 - **Focus Mode, Full-Tree Search, Compare & 2D/3D Export**:
-  - Isolate subsystems in Focus Mode (synced across layer switches), search across collapsed and MoE/MLA/Vision/Projector nodes, compare LLM + Vision/VLM metrics side-by-side, share exact view URLs, and export SVG or high-DPI PNG from Presets 1-3 or your active 2D/3D workspace.
+  - Isolate subsystems in Focus Mode (synced across layer switches), search across collapsed and MoE/MLA/Vision/Projector nodes, find Hugging Face models in Compare and compare compatible LLM, VLM, and Vision architectures side-by-side, share exact view URLs, and export SVG or high-DPI PNG from Presets 1-3 or your active 2D/3D workspace.
 
 ## Quick Start (Development)
 

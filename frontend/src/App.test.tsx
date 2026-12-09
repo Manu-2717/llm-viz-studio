@@ -44,6 +44,19 @@ function setNativeInputValue(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new Event('input', { bubbles: true }))
 }
 
+async function waitForResult<T>(getResult: () => T | null, timeoutMs = 2000): Promise<T | null> {
+  const deadline = Date.now() + timeoutMs
+  let result: T | null = null
+  while (Date.now() < deadline) {
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 25))
+      result = getResult()
+    })
+    if (result) return result
+  }
+  return result ?? getResult()
+}
+
 describe('homepage, curated Vision/VLM presets, and URL cleaner', () => {
   beforeEach(() => {
     ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
@@ -400,14 +413,59 @@ describe('unified interactive diagram viewer test', () => {
       num_channels: 3,
       hidden_act: 'gelu',
     }
+    const vlmConfig = {
+      architectures: ['Qwen2_5_VLForConditionalGeneration'],
+      model_type: 'qwen2_5_vl',
+      hidden_size: 3584,
+      num_hidden_layers: 4,
+      num_attention_heads: 28,
+      num_key_value_heads: 4,
+      intermediate_size: 18944,
+      vocab_size: 152064,
+      vision_config: {
+        model_type: 'qwen2_5_vl',
+        hidden_size: 1280,
+        depth: 4,
+        num_heads: 16,
+        patch_size: 14,
+        spatial_merge_size: 2,
+      },
+    }
 
     let compareFetches = 0
+    const configRequests: string[] = []
+    const compareSearchQueries: string[] = []
     const origFetch = globalThis.fetch
     globalThis.fetch = async (url: any) => {
       const s = String(url)
+      if (s.includes('/raw/main/config.json')) configRequests.push(s)
+      if (s.includes('huggingface.co/api/models?search=')) {
+        compareSearchQueries.push(new URL(s).searchParams.get('search') ?? '')
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [{
+            id: 'Qwen/Qwen2.5-VL-7B-Instruct',
+            author: 'Qwen',
+            pipeline_tag: 'image-text-to-text',
+          }],
+        } as any
+      }
       if (s.includes('vit-base-patch16-224/raw/main/config.json')) {
         compareFetches++
         return { ok: true, status: 200, json: async () => vitConfig } as any
+      }
+      if (s.includes('Qwen2.5-VL-7B-Instruct/raw/main/config.json')) {
+        return { ok: true, status: 200, json: async () => vlmConfig } as any
+      }
+      if (s.includes('private/gated/raw/main/config.json')) {
+        return { ok: false, status: 401 } as any
+      }
+      if (s.includes('org/missing/raw/main/config.json')) {
+        return { ok: false, status: 404 } as any
+      }
+      if (s.includes('org/network-failure/raw/main/config.json')) {
+        throw new TypeError('Failed to fetch')
       }
       if (s.includes('Qwen2.5-1.5B-Instruct/raw/main/config.json')) {
         return { ok: true, status: 200, json: async () => llmConfig } as any
@@ -490,21 +548,65 @@ describe('unified interactive diagram viewer test', () => {
     await act(async () => {
       compareBtn.click()
     })
+    const configRequestsBeforePartialSearch = configRequests.length
     const compareInput = container.querySelector<HTMLInputElement>('#compare-model-input')!
     await act(async () => {
-      setNativeInputValue(compareInput, 'google/vit-base')
-      setNativeInputValue(compareInput, 'https://huggingface.co/google/vit-base-patch16-224')
+      setNativeInputValue(compareInput, 'qwen')
     })
-    expect(compareFetches).toBe(0) // Not fetched immediately before 350ms debounce
+    await waitForResult(() => container.querySelector('.compare-suggestions'))
+    expect(compareSearchQueries).toContain('qwen')
+    expect(container.querySelector('.compare-suggestions')).not.toBeNull()
+    expect(configRequests).toHaveLength(configRequestsBeforePartialSearch)
+    expect(compareFetches).toBe(0)
 
     await act(async () => {
-      await new Promise(r => setTimeout(r, 400))
+      compareInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
     })
+    await act(async () => {
+      compareInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    await waitForResult(() =>
+      container.querySelector('.compare-table') ||
+      container.querySelector('.compare-error')
+    )
+    const vlmCompareText = container.querySelector('.compare-table')?.textContent ?? ''
+    expect(vlmCompareText).toContain('Vision-Language (VLM)')
+    expect(vlmCompareText).toContain('Vision Hidden')
+    expect(vlmCompareText).toContain('Vocab Size')
+
+    await act(async () => {
+      setNativeInputValue(compareInput, 'https://huggingface.co/google/vit-base-patch16-224')
+    })
+    expect(compareFetches).toBe(0) // Not fetched immediately before the 350ms debounce
+    await waitForResult(() =>
+      container.querySelector('.compare-incompatibility-message') ||
+      container.querySelector('.compare-error')
+    )
     expect(compareFetches).toBe(1)
-    const compareText = container.querySelector('.compare-table')?.textContent ?? ''
-    expect(compareText).toContain('Vision Encoder')
-    expect(compareText).toContain('Vision Hidden')
-    expect(compareText).toContain('16px')
+    expect(container.querySelector('.compare-table')).toBeNull()
+    expect(container.querySelector('.compare-incompatibility-message')?.textContent).toContain(
+      'You cannot compare an LLM with a Pure Vision model.'
+    )
+
+    await act(async () => {
+      setNativeInputValue(compareInput, 'private/gated')
+    })
+    await waitForResult(() => container.querySelector('.compare-error'))
+    expect(container.querySelector('.compare-error')?.textContent).toContain('HTTP 401')
+    expect(container.querySelector('.compare-error')?.textContent).toContain('Gated or private')
+
+    await act(async () => {
+      setNativeInputValue(compareInput, 'org/missing')
+    })
+    await waitForResult(() => container.querySelector('.compare-error'))
+    expect(container.querySelector('.compare-error')?.textContent).toContain('HTTP 404')
+    expect(container.querySelector('.compare-error')?.textContent).toContain('config.json')
+
+    await act(async () => {
+      setNativeInputValue(compareInput, 'org/network-failure')
+    })
+    await waitForResult(() => container.querySelector('.compare-error'))
+    expect(container.querySelector('.compare-error')?.textContent).toContain('Network or CORS error')
 
     // Escape closes Compare Modal
     await act(async () => {
@@ -548,6 +650,13 @@ describe('unified interactive diagram viewer test', () => {
     globalThis.fetch = async (url: any) => {
       if (String(url).includes('config.json')) {
         return { ok: true, status: 200, json: async () => vitConfig } as any
+      }
+      if (String(url).includes('huggingface.co/api/models?search=')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [{ id: 'google/vit-base-patch16-224', author: 'google', pipeline_tag: 'image-classification' }],
+        } as any
       }
       return { ok: false, status: 404 } as any
     }
@@ -598,11 +707,16 @@ describe('unified interactive diagram viewer test', () => {
     await act(async () => container.querySelector<HTMLButtonElement>('.btn-compare')!.click())
     const cmpInput = container.querySelector<HTMLInputElement>('#compare-model-input')!
     await act(async () => {
-      setNativeInputValue(cmpInput, 'google/vit-base-patch16-224')
+      setNativeInputValue(cmpInput, 'vit')
     })
+    await waitForResult(() => container.querySelector('.compare-suggestions'))
     await act(async () => {
-      await new Promise(r => setTimeout(r, 400))
+      container.querySelector<HTMLButtonElement>('.compare-suggestions button')!.click()
     })
+    await waitForResult(() =>
+      container.querySelector('.compare-table') ||
+      container.querySelector('.compare-error')
+    )
     const visionCmpText = container.querySelector('.compare-table')?.textContent ?? ''
     expect(visionCmpText).toContain('Vision Hidden')
     expect(visionCmpText).not.toContain('Vocab Size')

@@ -2,6 +2,8 @@ import { Fragment, useEffect, useState, useRef, useCallback, useMemo, lazy, Susp
 import {
   fetchArchSpec,
   fetchModelInventory,
+  searchModels,
+  HuggingFaceApiError,
   downloadArchitectureDiagram,
   sanitizeExportFilename,
   svgToPngBlob,
@@ -70,17 +72,36 @@ interface SearchTreeEntry {
   ancestors: string[]
 }
 
+interface CompareModelSuggestion {
+  id: string
+  author?: string
+  pipeline_tag?: string
+  downloads?: number
+}
+
 function cleanCompareModelId(raw: string): string | null {
   let s = raw.trim()
   if (!s) return null
-  s = s.replace(/^https?:\/\/huggingface\.co\//i, '')
-  s = s.replace(/^huggingface\.co\//i, '')
-  s = s.replace(/\/(?:tree|blob)\/[^/]+(?:\/.*)?$/i, '')
+
+  if (/^https?:\/\//i.test(s)) {
+    try {
+      const url = new URL(s)
+      if (!/^(?:www\.)?huggingface\.co$/i.test(url.hostname)) return null
+      s = url.pathname
+    } catch {
+      return null
+    }
+  } else {
+    s = s.replace(/^(?:www\.)?huggingface\.co\//i, '')
+  }
+
+  s = s.split(/[?#]/, 1)[0]
+  s = s.replace(/^\/+/, '')
+  s = s.replace(/\/(?:tree|blob|resolve)\/[^/]+(?:\/.*)?$/i, '')
   s = s.replace(/\/+$/, '')
   const parts = s.split('/')
-  if (parts.length === 2 && parts[0] && parts[1]) return `${parts[0]}/${parts[1]}`
-  if (parts.length === 1 && parts[0] && !parts[0].includes(' ')) return parts[0]
-  return null
+  if (parts.length !== 2 || parts.some(part => !part || /\s/.test(part))) return null
+  return `${parts[0]}/${parts[1]}`
 }
 
 function formatModalityLabel(modality?: ArchSpec['modality']): string {
@@ -209,6 +230,12 @@ export default function DiagramView({ model }: { model: string }) {
   const [compareModel, setCompareModel] = useState('HuggingFaceTB/SmolLM2-1.7B')
   const [compareSpec, setCompareSpec] = useState<ArchSpec | null>(null)
   const [compareLoading, setCompareLoading] = useState(false)
+  const [compareError, setCompareError] = useState<string | null>(null)
+  const [compareSuggestions, setCompareSuggestions] = useState<CompareModelSuggestion[]>([])
+  const [compareSearchLoading, setCompareSearchLoading] = useState(false)
+  const [compareSearchError, setCompareSearchError] = useState<string | null>(null)
+  const [showCompareSuggestions, setShowCompareSuggestions] = useState(false)
+  const [compareHighlightIdx, setCompareHighlightIdx] = useState(-1)
 
   // UI Panels & Canvas Viewport
   const [showInference, setShowInference] = useState(false)
@@ -305,17 +332,67 @@ export default function DiagramView({ model }: { model: string }) {
     }
   }, [])
 
-  // Debounced fetch comparison model spec when compare modal opens
+  // Search Hugging Face only while the comparison input is active.
+  useEffect(() => {
+    if (!showCompareModal || !showCompareSuggestions) {
+      setCompareSuggestions([])
+      setCompareSearchLoading(false)
+      setCompareSearchError(null)
+      return
+    }
+
+    const query = compareModel.trim()
+    if (!query || /^(?:https?:\/\/)?(?:www\.)?huggingface\.co\//i.test(query)) {
+      setCompareSuggestions([])
+      setCompareSearchLoading(false)
+      setCompareSearchError(null)
+      return
+    }
+
+    const controller = new AbortController()
+    setCompareSearchLoading(true)
+    setCompareSearchError(null)
+    const timer = setTimeout(() => {
+      searchModels(query, controller.signal)
+        .then(results => {
+          if (!controller.signal.aborted) {
+            setCompareSuggestions(results)
+            setCompareHighlightIdx(-1)
+          }
+        })
+        .catch(err => {
+          if (controller.signal.aborted) return
+          setCompareSuggestions([])
+          setCompareSearchError(
+            err instanceof Error
+              ? `Could not search Hugging Face models: ${err.message}`
+              : 'Could not search Hugging Face models. Check your connection and try again.'
+          )
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setCompareSearchLoading(false)
+        })
+    }, 250)
+
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
+  }, [showCompareModal, showCompareSuggestions, compareModel])
+
+  // Debounced fetch comparison model spec for complete model IDs and Hugging Face URLs.
   useEffect(() => {
     if (!showCompareModal) return
     const cleaned = cleanCompareModelId(compareModel)
     if (!cleaned) {
       setCompareSpec(null)
       setCompareLoading(false)
+      setCompareError(null)
       return
     }
     const controller = new AbortController()
     setCompareLoading(true)
+    setCompareError(null)
     const timer = setTimeout(() => {
       fetchArchSpec(cleaned, controller.signal)
         .then(s => {
@@ -328,7 +405,13 @@ export default function DiagramView({ model }: { model: string }) {
           if (controller.signal.aborted) return
           setCompareSpec(null)
           setCompareLoading(false)
-          void err
+          setCompareError(
+            err instanceof HuggingFaceApiError
+              ? err.message
+              : err instanceof Error
+                ? err.message
+                : String(err)
+          )
         })
     }, 350)
     return () => {
@@ -1057,6 +1140,19 @@ export default function DiagramView({ model }: { model: string }) {
 
   const compareHasVisionOrVlm =
     spec.modality !== 'llm' || (compareSpec != null && compareSpec.modality !== 'llm')
+  const compareIncompatible =
+    compareSpec != null &&
+    ((spec.modality === 'llm' && compareSpec.modality === 'vision') ||
+      (spec.modality === 'vision' && compareSpec.modality === 'llm'))
+
+  const selectCompareSuggestion = (modelId: string) => {
+    setCompareModel(modelId)
+    setCompareSpec(null)
+    setCompareError(null)
+    setCompareLoading(false)
+    setShowCompareSuggestions(false)
+    setCompareHighlightIdx(-1)
+  }
 
   return (
     <div className="interactive-diagram-workspace">
@@ -1728,13 +1824,96 @@ export default function DiagramView({ model }: { model: string }) {
             <div className="compare-modal-body">
               <div className="compare-selector-row">
                 <label htmlFor="compare-model-input">Compare with Model:</label>
-                <input
-                  id="compare-model-input"
-                  type="text"
-                  value={compareModel}
-                  onChange={e => setCompareModel(e.target.value)}
-                  placeholder="e.g. Qwen/Qwen2.5-VL-7B-Instruct, google/vit-base-patch16-224"
-                />
+                <div className="compare-input-wrap">
+                  <input
+                    id="compare-model-input"
+                    type="text"
+                    role="combobox"
+                    aria-autocomplete="list"
+                    aria-expanded={showCompareSuggestions && compareSuggestions.length > 0}
+                    aria-controls="compare-model-suggestions"
+                    aria-activedescendant={
+                      compareHighlightIdx >= 0
+                        ? `compare-model-suggestion-${compareHighlightIdx}`
+                        : undefined
+                    }
+                    value={compareModel}
+                    onChange={e => {
+                      setCompareModel(e.target.value)
+                      setCompareSpec(null)
+                      setCompareError(null)
+                      setCompareLoading(false)
+                      setCompareSuggestions([])
+                      setCompareSearchError(null)
+                      setCompareHighlightIdx(-1)
+                      setShowCompareSuggestions(true)
+                    }}
+                    onFocus={() => setShowCompareSuggestions(true)}
+                    onBlur={() => setShowCompareSuggestions(false)}
+                    onKeyDown={e => {
+                      if (e.key === 'ArrowDown' && compareSuggestions.length > 0) {
+                        e.preventDefault()
+                        setCompareHighlightIdx(index =>
+                          Math.min(index + 1, compareSuggestions.length - 1)
+                        )
+                      } else if (e.key === 'ArrowUp' && compareSuggestions.length > 0) {
+                        e.preventDefault()
+                        setCompareHighlightIdx(index => Math.max(index - 1, -1))
+                      } else if (e.key === 'Enter') {
+                        e.preventDefault()
+                        const selected = compareSuggestions[compareHighlightIdx]
+                        if (selected) {
+                          selectCompareSuggestion(selected.id)
+                        } else {
+                          const cleaned = cleanCompareModelId(compareModel)
+                          if (cleaned) {
+                            setCompareModel(cleaned)
+                            setShowCompareSuggestions(false)
+                          }
+                        }
+                      } else if (e.key === 'Escape' && showCompareSuggestions) {
+                        e.stopPropagation()
+                        setShowCompareSuggestions(false)
+                        setCompareHighlightIdx(-1)
+                      }
+                    }}
+                    placeholder="Search Hugging Face or enter org/model"
+                  />
+                  {showCompareSuggestions && compareSuggestions.length > 0 && (
+                    <ul
+                      id="compare-model-suggestions"
+                      className="compare-suggestions"
+                      role="listbox"
+                      aria-label="Hugging Face model suggestions"
+                    >
+                      {compareSuggestions.map((suggestion, index) => (
+                        <li key={suggestion.id}>
+                          <button
+                            id={`compare-model-suggestion-${index}`}
+                            type="button"
+                            role="option"
+                            aria-selected={index === compareHighlightIdx}
+                            className={index === compareHighlightIdx ? 'is-highlighted' : ''}
+                            onMouseDown={e => e.preventDefault()}
+                            onClick={() => selectCompareSuggestion(suggestion.id)}
+                          >
+                            <strong>{suggestion.id}</strong>
+                            <small>
+                              {suggestion.author || ''}
+                              {suggestion.pipeline_tag ? ` · ${suggestion.pipeline_tag}` : ''}
+                            </small>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {compareSearchLoading && (
+                    <span className="compare-search-status" role="status">Searching Hugging Face…</span>
+                  )}
+                  {compareSearchError && (
+                    <span className="compare-search-error" role="alert">{compareSearchError}</span>
+                  )}
+                </div>
               </div>
 
               {compareLoading ? (
@@ -1742,7 +1921,14 @@ export default function DiagramView({ model }: { model: string }) {
                   <div className="spinner" />
                   <p>Loading {cleanCompareModelId(compareModel) || compareModel} architecture…</p>
                 </div>
+              ) : compareError ? (
+                <p className="compare-error" role="alert">{compareError}</p>
               ) : compareSpec ? (
+                compareIncompatible ? (
+                  <p className="compare-incompatibility-message" role="alert">
+                    You cannot compare an LLM with a Pure Vision model. Compare compatible architectures such as LLM vs LLM, LLM vs VLM, or Vision vs Vision instead.
+                  </p>
+                ) : (
                 <table className="compare-table">
                   <thead>
                     <tr>
@@ -1966,9 +2152,10 @@ export default function DiagramView({ model }: { model: string }) {
                     )}
                   </tbody>
                 </table>
+                )
               ) : (
-                <p style={{ color: 'var(--text-muted)', textAlign: 'center', padding: '20px' }}>
-                  Could not load architecture configuration for {compareModel}. Ensure the model ID is correct and has a valid config.json.
+                <p className="compare-help-text">
+                  Search Hugging Face, choose a suggestion, or enter a valid org/model ID or model URL.
                 </p>
               )}
             </div>

@@ -1487,6 +1487,7 @@ code {
   border-radius: 12px;
   width: 100%;
   max-width: 860px;
+  height: min(70vh, 560px);
   max-height: 90vh;
   display: flex;
   flex-direction: column;
@@ -1518,7 +1519,7 @@ code {
 
 .compare-selector-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 12px;
   flex-wrap: wrap;
 }
@@ -1538,6 +1539,102 @@ code {
   color: var(--text-main);
   flex: 1;
   min-width: 200px;
+}
+
+.compare-input-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 200px;
+}
+
+.compare-selector-row .compare-input-wrap input {
+  box-sizing: border-box;
+  width: 100%;
+}
+
+.compare-suggestions {
+  max-height: min(220px, 32vh);
+  overflow-y: auto;
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-lg);
+}
+
+.compare-suggestions li + li {
+  margin-top: 2px;
+}
+
+.compare-suggestions button {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-main);
+  text-align: left;
+  cursor: pointer;
+}
+
+.compare-suggestions button:hover,
+.compare-suggestions button.is-highlighted {
+  background: var(--bg-surface-subtle);
+}
+
+.compare-suggestions strong,
+.compare-suggestions small {
+  display: block;
+}
+
+.compare-suggestions strong {
+  font-size: 12px;
+}
+
+.compare-suggestions small,
+.compare-search-status {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.compare-search-error {
+  display: block;
+  margin-top: 6px;
+  color: light-dark(#b91c1c, #df9090);
+  font-size: 12px;
+}
+
+.compare-error,
+.compare-incompatibility-message {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.compare-error {
+  border: 1px solid light-dark(#fecaca, #6f2020);
+  background: light-dark(#fef2f2, #471515);
+  color: light-dark(#991b1b, #df9090);
+  overflow-wrap: anywhere;
+}
+
+.compare-incompatibility-message {
+  border: 1px solid light-dark(#fde68a, #6f5f20);
+  background: light-dark(#fffbeb, #403713);
+  color: light-dark(#92400e, #dfc790);
+}
+
+.compare-help-text {
+  margin: 0;
+  padding: 20px;
+  color: var(--text-muted);
+  text-align: center;
+  font-size: 13px;
 }
 
 .compare-table {
