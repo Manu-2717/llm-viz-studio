@@ -1,3 +1,4 @@
+import { usesRope } from '../engine/spec'
 import type {
   ArchGraph,
   GraphNode,
@@ -754,7 +755,6 @@ export function buildGraph(
   const isGatedMlp = spec.is_gated_mlp !== false
   const isSandwich = spec.norm_mode === 'sandwich'
   const isPostNorm = spec.norm_mode === 'post'
-  const hasRope = spec.positional === 'rope'
 
   // =========================================================================
   // LEVEL 0: WHOLE MODEL MACRO DATAFLOW
@@ -956,7 +956,7 @@ export function buildGraph(
     const isCrossOnlyLayer = Boolean(
       spec.fusion?.strategy === 'cross_attention' && spec.fusion.cross_attention_layers.includes(L)
     )
-    const norm1Ts = idx.find(L, 'input_layernorm', 'text')
+    const norm1Ts = idx.find(L, isPostNorm ? 'post_attention_layernorm' : 'input_layernorm', 'text')
     const attnTs = idx.find(L, 'attention', 'text')
 
     let preRes1Node: string
@@ -1010,7 +1010,7 @@ export function buildGraph(
         in_dim: h,
         out_dim: h,
         shape_str: `[${h}]`,
-        ev: norm1Ts.length > 0 ? norm1Ts[0].name : 'model.layers.N.input_layernorm.weight',
+        ev: norm1Ts.length > 0 ? norm1Ts[0].name : isPostNorm ? 'model.layers.N.post_attention_layernorm.weight' : 'model.layers.N.input_layernorm.weight',
       })
       addEdge(`l${L}_in`, `l${L}_norm1`)
       addNode(`l${L}_attn`, `${spec.attention?.kind || 'GQA'} Attention Block`, 'attention_block', {
@@ -1054,7 +1054,7 @@ export function buildGraph(
 
     const norm2Ts = isSandwich
       ? idx.find(L, 'pre_feedforward_layernorm', 'text')
-      : idx.find(L, 'post_attention_layernorm', 'text')
+      : idx.find(L, isPostNorm ? 'post_feedforward_layernorm' : 'post_attention_layernorm', 'text')
 
     const buildFfnBlockNode = (inNodeId: string): string => {
       if (isCurrentLayerMoe) {
@@ -1166,7 +1166,7 @@ export function buildGraph(
       shape_str: `[batch, seq, ${h}]`,
     })
 
-    const norm1Ts = idx.find(L, 'input_layernorm', 'text')
+    const norm1Ts = idx.find(L, isPostNorm ? 'post_attention_layernorm' : 'input_layernorm', 'text')
     addNode(`l${L}_norm1`, `${normLabel} 1${isL3 ? ' Weight' : ''}`, 'norm', {
       component: 'text',
       layer: L,
@@ -1174,7 +1174,7 @@ export function buildGraph(
       in_dim: h,
       out_dim: h,
       shape_str: `[${h}]`,
-      ev: norm1Ts.length > 0 ? norm1Ts[0].name : 'model.layers.N.input_layernorm.weight',
+      ev: norm1Ts.length > 0 ? norm1Ts[0].name : isPostNorm ? 'model.layers.N.post_attention_layernorm.weight' : 'model.layers.N.input_layernorm.weight',
     })
 
     const attnInputId = isPostNorm ? `l${L}_in` : `l${L}_norm1`
@@ -1450,7 +1450,7 @@ export function buildGraph(
       addEdge(attnInputId, qkvId)
 
       let qkInId = qkvId
-      if (hasRope) {
+      if (usesRope(spec, L)) {
         addNode(`l${L}_rope_q`, 'RoPE (Q, K)', 'attention_op', {
           component: 'text',
           layer: L,
@@ -1562,7 +1562,7 @@ export function buildGraph(
         kAfterNode = `l${L}_k_norm`
       }
 
-      if (hasRope) {
+      if (usesRope(spec, L)) {
         addNode(`l${L}_rope_q`, isL3 ? 'RoPE (Query Positional)' : 'RoPE (Query)', 'attention_op', {
           component: 'text',
           layer: L,
@@ -1651,7 +1651,7 @@ export function buildGraph(
 
     const norm2Ts = isSandwich
       ? idx.find(L, 'pre_feedforward_layernorm', 'text')
-      : idx.find(L, 'post_attention_layernorm', 'text')
+      : idx.find(L, isPostNorm ? 'post_feedforward_layernorm' : 'post_attention_layernorm', 'text')
     addNode(`l${L}_norm2`, `${normLabel} 2${isL3 ? ' Weight' : ''}`, 'norm', {
       component: 'text',
       layer: L,

@@ -1,3 +1,4 @@
+import { usesRope } from '../spec'
 import { SVG, escapeHtml } from '../render/svg'
 import { textWidth } from '../render/widths'
 import { isLayerMoe, type ArchSpec } from '../spec'
@@ -1475,7 +1476,7 @@ export function getWalkthroughSteps(
         ? `Text queries [B, ${Hq}, S_t, ${headDim}] attend bidirectionally to projected vision keys/values [B, ${Hkv}, N_vis, ${headDim}] (no causal mask over vision keys), modulated by tanh(cross_attn_attn_gate).`
         : mla
           ? `Multi-Head Latent Attention compresses KV into rank ${mla.kv_lora_rank} + decoupled ${mla.qk_rope_head_dim} RoPE dims, then up-projects per head.`
-          : `Projects H=${H} into ${Hq} Query heads and ${Hkv} KV groups (head_dim=${headDim})${spec.attention.qk_norm ? ', normalizes Q/K' : ''}${spec.positional === 'rope' ? `, applies ${spec.fusion?.mrope_section ? '3D M-RoPE' : 'RoPE'}` : ''}, and masks scores (${activeMask.replace(/_/g, ' ')}).`,
+          : `Projects H=${H} into ${Hq} Query heads and ${Hkv} KV groups (head_dim=${headDim})${spec.attention.qk_norm ? ', normalizes Q/K' : ''}${usesRope(spec, selectedLayer) ? `, applies ${spec.fusion?.mrope_section ? '3D M-RoPE' : 'RoPE'}` : ''}, and masks scores (${activeMask.replace(/_/g, ' ')}).`,
       formula: isCrossLayer
         ? `CrossAttn(Q_text, K_vis, V_vis) = tanh(g_attn) · softmax((Q_text · K_visᵀ)/√${headDim}) · V_vis`
         : mla

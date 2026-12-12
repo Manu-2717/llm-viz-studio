@@ -1,3 +1,4 @@
+import { usesRope } from '../../../engine/spec'
 import { isLayerMoe, type ArchSpec } from '../../../engine/spec'
 import type { FlowMoeRouting } from '../../../engine/semantic/flowSimulation'
 import { MASK, type AtlasOptions } from './core'
@@ -26,6 +27,7 @@ export interface LayerCfg {
   maskParam: number
   qkNorm: boolean
   rope: 'rope' | 'rope_2d' | 'mrope' | 'none'
+  skipRope?: boolean
   headsShown: number
   hasAttention: boolean
   mla: boolean
@@ -112,7 +114,8 @@ export function textLayerCfg(spec: ArchSpec, T: number, layer: number, opts: Atl
     mask: MASK.causal,
     maskParam: 0,
     qkNorm: Boolean(attn?.qk_norm),
-    rope: spec.positional === 'rope' ? (spec.fusion?.mrope_section ? 'mrope' : 'rope') : 'none',
+    skipRope: spec.rope_layers?.[layer] === false,
+    rope: usesRope(spec, layer) ? (spec.fusion?.mrope_section ? 'mrope' : 'rope') : 'none',
     headsShown: Math.min(nh, opts.preset >= 3 ? 4 : 3),
     hasAttention: Boolean(attn) && nh > 0,
     mla: false,

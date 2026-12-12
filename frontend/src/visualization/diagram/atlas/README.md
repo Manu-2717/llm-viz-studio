@@ -2,6 +2,8 @@
 
 The 3D view renders an **AtlasLayout**: one vertical residual stream per tower (vision -> projector -> text), with one layer opened in detail and every other layer condensed along the same stream. Each tensor's `dx / dy` comes from its real shape, its shader grid shows true cell counts, and each walkthrough step maps to one `AtlasFlow`.
 
+Use `b.section` with the IDs of the blocks a camera shortcut should frame. The layout stores these in `AtlasSection.blockIds`. Decoder-only layouts widen world-space geometry and connectors before computing bounds. Cell counts and model dimensions stay unchanged.
+
 ## Unified Plugin System
 
 All architecture-building **and** 3D animation logic lives in pluggable registries (`plugins.ts`, `animators.ts`, `builtins.ts`):

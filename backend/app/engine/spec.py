@@ -21,10 +21,11 @@ QK_NORM_MODEL_TYPES = {
     "qwen3_vl_text",
     "qwen3_vl_moe_text",
     "olmo2",
+    "olmo3",
     "gemma3",
     "gemma3_text",
 }
-POST_NORM_MODEL_TYPES = {"olmo2"}  # norm applied to sublayer output, before the residual add
+POST_NORM_MODEL_TYPES = {"olmo2", "olmo3"}  # norm applied to sublayer output, before the residual add
 SANDWICH_NORM_MODEL_TYPES = {"gemma2", "gemma3", "gemma3_text"}
 
 VISION_MODEL_TYPES = {
@@ -227,6 +228,8 @@ class ArchSpec(BaseModel):
     moe: MoE | None = None
     norm_type: str  # rmsnorm | layernorm
     norm_mode: str = "pre"  # pre | post (olmo2) | sandwich (gemma)
+    layer_types: list[str] | None = None
+    rope_layers: list[bool] | None = None
     positional: str  # rope | learned | alibi | nope | learned_abs | rope_2d | gated_tile_learned
     rope_theta: float | None = None
     hybrid_note: str | None = None  # linear-attention / SSM / conv mixer summary
@@ -707,6 +710,18 @@ def _parse_fusion_spec(raw_cfg: dict, text_raw: dict, outer_mt: str) -> FusionSp
     )
 
 
+def _smol_rope_layers(cfg: dict, layers: int) -> list[bool] | None:
+    flags = cfg.get("no_rope_layers")
+    if flags is not None:
+        if isinstance(flags, list) and len(flags) == layers and all(x in (0, 1) for x in flags):
+            return list(map(bool, flags))
+        return None
+    interval = cfg.get("no_rope_layer_interval")
+    if type(interval) is int and interval > 0:
+        return [(i + 1) % interval != 0 for i in range(layers)]
+    return None
+
+
 def _parse_text_spec(
     cfg: dict,
     outer_cfg: dict,
@@ -798,7 +813,7 @@ def _parse_text_spec(
         or model_type in QK_NORM_MODEL_TYPES
         or outer_mt in QK_NORM_MODEL_TYPES
     )
-    qk_norm_per_head = model_type != "olmo2"
+    qk_norm_per_head = model_type not in POST_NORM_MODEL_TYPES
 
     # Qwen2 / Qwen2.5 / Qwen2-VL / Qwen2.5-VL have bias on Q/K/V projections only (not O_proj)
     if model_type in ("qwen2", "qwen2_vl", "qwen2_5_vl") or outer_mt in ("qwen2", "qwen2_vl", "qwen2_5_vl"):
@@ -905,6 +920,8 @@ def _parse_text_spec(
         norm_type=norm_type,
         norm_mode=norm_mode,
         positional=positional,
+        layer_types=cfg.get("layer_types") if isinstance(cfg.get("layer_types"), list) else None,
+        rope_layers=_smol_rope_layers(cfg, layers) if model_type == "smollm3" else None,
         rope_theta=theta,
         hybrid_note=_hybrid_note(cfg, layers),
         parallel_block=bool(cfg.get("parallel_attn")),

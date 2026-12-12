@@ -19,6 +19,8 @@ export interface CuratedExample {
 
 export const EXAMPLES: CuratedExample[] = [
   // LLMs
+  { label: 'OLMo 3 (Local / Full)', id: 'allenai/Olmo-3-7B-Instruct', category: 'llm', tag: 'LLM' },
+  { label: 'SmolLM3 (RoPE / NoPE)', id: 'HuggingFaceTB/SmolLM3-3B', category: 'llm', tag: 'LLM' },
   { label: 'Qwen 3 (QK-Norm)', id: 'Qwen/Qwen3-0.6B', category: 'llm', tag: 'LLM' },
   { label: 'Qwen 2.5 (Dense GQA)', id: 'Qwen/Qwen2.5-1.5B-Instruct', category: 'llm', tag: 'LLM' },
   { label: 'MiniCPM5 (15B-A2.5B MoE)', id: 'openbmb/MiniCPM5-15B-A2.5B', category: 'llm', tag: 'MoE' },

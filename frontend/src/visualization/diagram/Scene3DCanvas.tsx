@@ -167,7 +167,7 @@ interface Engine {
 }
 
 const GUIDE_W = 360
-const CAM_DIR = new THREE.Vector3(-0.36, 0.3, 0.88).normalize()
+const CAM_DIR = new THREE.Vector3(-0.48, 0.42, 0.82).normalize()
 const CAM_DIR_HEADS = new THREE.Vector3(-0.64, 0.3, 0.71).normalize()
 const CAM_DIR_WIDE = new THREE.Vector3(-0.24, 0.32, 0.92).normalize()
 
@@ -235,15 +235,23 @@ function applyViewOffset(eng: Engine): void {
 function makeBackgroundTexture(dark: boolean): THREE.Texture | null {
   if (typeof document === 'undefined') return null
   const c = document.createElement('canvas')
-  c.width = 4
-  c.height = 512
+  c.width = 1024
+  c.height = 768
   const ctx = c.getContext('2d')
   if (!ctx) return null
-  const g = ctx.createLinearGradient(0, 0, 0, 512)
-  g.addColorStop(0, dark ? '#0f172a' : '#fbfcfe')
-  g.addColorStop(1, dark ? '#1e293b' : '#e9eef5')
+  const g = ctx.createRadialGradient(512, 350, 60, 512, 350, 680)
+  g.addColorStop(0, dark ? '#1b3048' : '#ffffff')
+  g.addColorStop(1, dark ? '#080f20' : '#e4edf6')
   ctx.fillStyle = g
-  ctx.fillRect(0, 0, 4, 512)
+  ctx.fillRect(0, 0, c.width, c.height)
+  ctx.fillStyle = dark ? 'rgba(169,208,255,.17)' : 'rgba(48,83,132,.14)'
+  for (let x = 12; x < c.width; x += 24) {
+    for (let y = 12; y < c.height; y += 24) {
+      ctx.beginPath()
+      ctx.arc(x, y, 0.85, 0, Math.PI * 2)
+      ctx.fill()
+    }
+  }
   const tex = new THREE.CanvasTexture(c)
   tex.colorSpace = THREE.SRGBColorSpace
   return tex
@@ -432,8 +440,8 @@ function buildContent(atlas: AtlasLayout, preset: DetailPreset, dark: boolean): 
     const lineMat = reg.trackMat(new THREE.LineBasicMaterial({ color: sec.color, transparent: true, opacity: 0.0, depthWrite: false }))
     root.add(new THREE.LineSegments(lg, lineMat))
     const label = new THREE.Group()
-    const title = createTextPlane(reg, sec.title, { height: 1, color: '#ffffff', bg: sec.color, weight: 750, align: 'left' })
-    const sub = createTextPlane(reg, sec.subtitle, { height: 0.72, color: dark ? '#cbd5e1' : '#334155', bg: dark ? 'rgba(15,23,42,0.92)' : 'rgba(255,255,255,0.92)', weight: 600, align: 'left' })
+    const title = createTextPlane(reg, sec.title, { height: 1, color: dark ? '#f1f5ff' : '#10223e', weight: 750, align: 'left' })
+    const sub = createTextPlane(reg, sec.subtitle, { height: 0.76, color: dark ? '#b8cbe3' : '#405675', weight: 500, align: 'left' })
     const mats: THREE.MeshBasicMaterial[] = []
     if (title) {
       title.position.set(0, 0.45, 0)
@@ -448,7 +456,7 @@ function buildContent(atlas: AtlasLayout, preset: DetailPreset, dark: boolean): 
       mats.push(sub.material as THREE.MeshBasicMaterial)
     }
     for (const mm of mats) mm.depthTest = false
-    label.position.set(sec.x + 1.2, (sec.top + sec.bottom) / 2, sec.z)
+    label.position.set(sec.x + 5, (sec.top + sec.bottom) / 2, sec.z)
     root.add(label)
     sections.push({ label, mats, lineMat, h: sec.top - sec.bottom })
   }
@@ -1135,7 +1143,7 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
           sec.label.visible = op > 0.02 && !clash
           if (sec.label.visible) placed.push([sx, sy])
           sec.label.quaternion.copy(camera.quaternion)
-          sec.label.scale.setScalar((17 * dist) / pxPerWorld)
+          sec.label.scale.setScalar((Math.min(21, Math.max(15, eng.width / 44)) * dist) / pxPerWorld)
         }
         for (const rt of c.blocks.values()) {
           if (!rt.label) continue
@@ -1269,6 +1277,19 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
     if (box.isEmpty()) return
     eng.goal = frameGoal(eng, box, hero ? 1.0 : 1.12, hero ? CAM_DIR : stageViewDir(targetStage.id))
     if (force) eng.userOverrideUntil = 0
+  }
+
+  function frameSection(ids?: string[]) {
+    const eng = engineRef.current
+    if (!eng?.content) return
+    const box = new THREE.Box3()
+    const tmp = new THREE.Box3()
+    for (const id of ids ?? []) {
+      const block = atlas.blockById.get(id)
+      if (block) box.union(blockBox(block, tmp))
+    }
+    eng.userOverrideUntil = 0
+    eng.goal = box.isEmpty() ? frameGoal(eng, atlas.bounds, 1.04) : frameGoal(eng, box, 1.1, CAM_DIR_HEADS)
   }
 
   const prevFilter = useRef(stageFilter)
@@ -1475,7 +1496,7 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
           </div>
           <div className="sg-foot">
             <div className="sg-keys">
-              {(['weight', 'act', 'agg', 'vision', 'adapter'] as AtlasRole[]).map(r => (
+              {(['weight', 'act', 'agg', 'vision', 'adapter'] as AtlasRole[]).filter(r => atlas.blocks.some(b => b.role === r)).map(r => (
                 <span key={r}>
                   <i style={{ background: ATLAS_COLORS[r].base }} />
                   {ATLAS_COLORS[r].label}
@@ -1505,12 +1526,25 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
               Watch Live Explanation
             </button>
           )}
-          <span className="scene3d-explore-hint">Left-drag orbit · Right-drag or Shift+drag pan · Scroll zoom · Hover cell</span>
+          <nav className="atlas-nav" aria-label="3D camera shortcuts">
+            <button type="button" onClick={() => frameSection()}>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                <path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4" />
+              </svg>
+              Fit model
+            </button>
+            {atlas.sections.map((section, i) => (
+              <button key={section.id} type="button" onClick={() => frameSection(section.blockIds)} title={section.subtitle}>
+                <span>{String(i + 1).padStart(2, '0')}</span>{section.title}
+              </button>
+            ))}
+          </nav>
+          <span className="scene3d-explore-hint">Drag to orbit · Shift + drag to pan · Scroll to zoom</span>
         </div>
       )}
 
       {!(mode === 'tour' && activeStage && guideOpen) && <div className="scene3d-legend sg-legend" aria-label="Color legend">
-        {(['weight', 'act', 'agg', 'vision', 'adapter'] as AtlasRole[]).map(r => (
+        {(['weight', 'act', 'agg', 'vision', 'adapter'] as AtlasRole[]).filter(r => atlas.blocks.some(b => b.role === r)).map(r => (
           <span key={r}>
             <i style={{ background: ATLAS_COLORS[r].base }} />
             {ATLAS_COLORS[r].label}
@@ -1560,7 +1594,19 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
       )}
 
       <style>{`
-        .scene3d-explore-bar { position: absolute; top: 14px; left: 14px; z-index: 10; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; max-width: calc(100% - 28px); pointer-events: none; }
+        .scene3d-root { container-type: inline-size; }
+        .scene3d-explore-bar { position: absolute; inset: 16px; z-index: 8; pointer-events: none; }
+        .atlas-nav { pointer-events: auto; width: max-content; max-height: 65%; overflow: auto; padding: 5px; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 13px; box-shadow: 0 6px 20px #1938630d; }
+        .atlas-nav button { display: flex; gap: 10px; align-items: center; background: transparent; color: var(--text-main); font-family: inherit; font-size: 12px; font-weight: 600; width: 100%; padding: 9px 11px; border: none; border-radius: 7px; cursor: pointer; }
+        .atlas-nav button:first-child { color: var(--accent-primary); background: var(--bg-surface-subtle); margin-bottom: 3px; }
+        .atlas-nav button:hover, .atlas-nav button:focus-visible { background: var(--bg-app); color: var(--accent-primary); }
+        .atlas-nav button span { color: var(--text-muted); font: 500 11px ui-monospace, monospace; width: 16px; }
+        @container (max-width: 820px) {
+          .atlas-nav { display: flex; position: absolute; bottom: 0; max-width: 100%; white-space: nowrap; }
+          .atlas-nav button { width: auto; }
+          .scene3d-explore-hint, .scene3d-explore-bar + .sg-legend { display: none; }
+        }
+        @container (max-width: 950px) { .scene3d-explore-hint { display: none; } }
         .scene3d-start-tour {
           pointer-events: auto; display: inline-flex; align-items: center; gap: 9px; height: 42px; padding: 0 20px; border: 0; border-radius: 999px; cursor: pointer;
           background: linear-gradient(180deg, #0f766e, #0a625d); color: #fff; font-size: 14px; font-weight: 800; letter-spacing: .01em;
@@ -1568,7 +1614,7 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
         }
         .scene3d-start-tour:hover { transform: translateY(-1px); box-shadow: 0 14px 30px rgba(10,98,93,.38), inset 0 1px 0 rgba(255,255,255,.2); }
         .scene3d-start-tour:active { transform: translateY(0) scale(.98); }
-        .scene3d-explore-hint { font-size: 12px; font-weight: 600; color: var(--text-muted, #475569); background: light-dark(rgba(255,255,255,.9), rgba(15,23,42,.9)); border: 1px solid light-dark(#dbe2ea, #35465a); padding: 6px 11px; border-radius: 999px; }
+        .scene3d-explore-hint { position: absolute; left: 0; bottom: 0; font-size: 11px; font-weight: 600; color: var(--text-muted, #475569); background: light-dark(rgba(255,255,255,.9), rgba(15,23,42,.9)); border: 1px solid light-dark(#dbe2ea, #35465a); padding: 6px 11px; border-radius: 999px; }
         .scene3d-caption {
           position: absolute; left: 0; top: 0; z-index: 6; pointer-events: none; max-width: 420px;
           display: flex; flex-direction: column; gap: 4px; align-items: flex-start;

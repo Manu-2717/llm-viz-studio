@@ -139,8 +139,12 @@ void main() {
   vec2 fw = max(fwidth(cc), vec2(1e-5));
   float pxMin = 1.0 / max(fw.x, fw.y);
 
-  float shade = topFace ? (vNormal.y > 0.0 ? 1.07 : 0.72) : (front ? (vNormal.z > 0.0 ? 1.0 : 0.78) : 0.84);
-  vec3 col = mix(uDark, uColor, 0.8 + 0.2 * vUv.y) * shade;
+  // A broad key light separates the top, face and spine even below cell resolution.
+  float key = clamp(0.22 + 0.55 * vUv.y + 0.23 * (1.0 - vUv.x), 0.0, 1.0);
+  vec3 col = mix(uDark, uColor, key);
+  if (topFace && vNormal.y > 0.0) col = mix(uColor, vec3(1.0), 0.36);
+  else if (!front) col *= 0.54;
+  else col += 0.085 * pow(key, 4.0);
 
   ivec2 ci = ivec2(floor(cc));
   if (((ci.x + ci.y) & 1) == 0) col *= mix(1.0, 0.95, smoothstep(3.0, 9.0, pxMin));
@@ -217,7 +221,7 @@ void main() {
   float g256y = lineAt(cc.y, fw.y, 256.0) * step(256.5, cells.y) * smoothstep(2.0, 6.0, 256.0 / fw.y);
   col = mix(col, vec3(1.0), g1 * 0.24);
   col = mix(col, vec3(1.0), max(g16x, g16y) * 0.36);
-  col = mix(col, vec3(1.0, 0.36, 0.06), max(g256x, g256y) * 0.85);
+  col = mix(col, vec3(1.0, 0.36, 0.06), max(g256x, g256y) * mix(0.16, 0.85, smoothstep(10.0, 32.0, 256.0 * pxMin)));
 
   // Focused output cell.
   if (uFocusCell.z > 0.0 && front) {
@@ -233,9 +237,10 @@ void main() {
 
   // Face border hairline.
   vec2 e = min(vUv, 1.0 - vUv) / max(fwidth(vUv), vec2(1e-5));
-  float rim = 1.0 - smoothstep(0.5, 1.5, min(e.x, e.y));
   vec3 rimCol = mix(uDark * 0.5, vec3(0.95, 0.42, 0.04), uHighlight);
-  col = mix(col, rimCol, rim * (0.75 + 0.25 * uHighlight));
+  float bevel = 1.0 - smoothstep(0.0, 1.6, min(e.x, e.y));
+  float lit = step(0.5, vUv.y) * step(e.y, e.x);
+  col = mix(col, mix(rimCol, vec3(1.0), lit * (1.0 - uHighlight)), bevel * (0.4 + 0.6 * uHighlight));
 
   col = mix(col, col * 1.08 + vec3(0.05, 0.04, 0.0), uHighlight * 0.55);
 

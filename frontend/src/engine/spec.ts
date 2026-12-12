@@ -13,6 +13,7 @@ export const QK_NORM_MODEL_TYPES = new Set([
   'qwen3_vl_moe',
   'qwen3_vl_moe_text',
   'olmo2',
+  'olmo3',
   'gemma3',
   'gemma3_text',
 ])
@@ -27,7 +28,7 @@ const QWEN_VL_MODEL_TYPES = new Set([
   'qwen4_moe',
   'qwen4_moe_vision',
 ])
-export const POST_NORM_MODEL_TYPES = new Set(['olmo2'])
+export const POST_NORM_MODEL_TYPES = new Set(['olmo2', 'olmo3'])
 export const SANDWICH_NORM_MODEL_TYPES = new Set(['gemma2', 'gemma3', 'gemma3_text'])
 
 export const VISION_MODEL_TYPES = new Set([
@@ -241,6 +242,7 @@ export interface ArchSpec {
   parallel_norms?: 1 | 2
   tied_embeddings: boolean
   mlp_bias?: boolean
+  rope_layers?: boolean[] | null
   layer_types?: string[] | null
   total_params: number
   active_params: number
@@ -276,6 +278,24 @@ function dtypeFromConfig(cfg: Record<string, any>): { bytes: number; dtype: stri
     return { bytes: 1, dtype: raw.includes('e5m2') ? 'F8_E5M2' : 'F8_E4M3', assumed: false }
   }
   return { bytes: 2, dtype: null, assumed: true }
+}
+
+export function usesRope(spec: ArchSpec, layer: number): boolean {
+  return spec.positional === 'rope' && spec.rope_layers?.[layer] !== false
+}
+
+// Despite its name, HF no_rope_layers uses 1 for a layer that applies RoPE.
+function smolRopeLayers(cfg: Record<string, any>, layers: number): boolean[] | null {
+  const flags = cfg.no_rope_layers
+  if (flags != null) {
+    return Array.isArray(flags) && flags.length === layers && flags.every(x => [0, 1, true, false].includes(x))
+      ? flags.map(Boolean)
+      : null
+  }
+  const interval = cfg.no_rope_layer_interval
+  return Number.isInteger(interval) && interval > 0
+    ? Array.from({ length: layers }, (_, i) => (i + 1) % interval !== 0)
+    : null
 }
 
 export function isLayerMoe(spec: ArchSpec, layerIndex: number): boolean {
@@ -1103,7 +1123,7 @@ function parseTextSpec(
     sliding_window: sliding,
     sliding_pattern: pattern,
     qk_norm: qkNorm,
-    qk_norm_per_head: mtLower !== 'olmo2',
+    qk_norm_per_head: !POST_NORM_MODEL_TYPES.has(mtLower),
     attention_bias: attentionBias,
     o_proj_bias: oProjBias,
     qkv_fused: qkvFused,
@@ -1219,6 +1239,7 @@ function parseTextSpec(
     tied_embeddings: tiedEmbeddings,
     mlp_bias: mlpBias,
     layer_types: layerTypes,
+    rope_layers: mtLower === 'smollm3' ? smolRopeLayers(cfg, layers) : null,
     total_params: 0,
     active_params: 0,
     embed_params: 0,

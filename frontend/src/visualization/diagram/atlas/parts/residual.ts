@@ -45,11 +45,12 @@ export function buildMixerOutput(ctx: LayerCtx, vouts: AtlasBlock[], bandBottom:
     const v0 = vouts[vouts.length - 1]
     b.arrow(`${p}a_vout_wo`, [v0.x, v0.y - v0.dy / 2 - 0.2], [v0.x, yO + 0.5], ACT_COLOR, [sk('o_proj')], 0.9)
   }
-  if (cfg.normMode === 'sandwich') {
+  if (cfg.normMode === 'sandwich' || cfg.normMode === 'post') {
+    const normStage = sk(cfg.normMode === 'post' ? 'norm_1' : 'post_attn_norm')
     const postNorm = b.mk({
       id: `${p}post_attn_ln`,
       name: `Post-Attn ${cfg.normName}`,
-      desc: 'Sandwich norm: rescales the attention output before adding it back to the residual stream.',
+      desc: 'Rescales the attention output before adding it back to the residual stream.',
       role: 'agg',
       xc: lnC,
       w: WT,
@@ -65,8 +66,8 @@ export function buildMixerOutput(ctx: LayerCtx, vouts: AtlasBlock[], bandBottom:
       label: `Post-Attn Norm`,
       labelSize: 0.68,
     })
-    b.flow(sk('post_attn_norm'), 'map', [{ dst: postNorm.id, a: attnOut.id }])
-    b.arrow(`${p}a_ao_pan`, [lnC, yO - fH - 0.15], [lnC, postNorm.y + postNorm.dy / 2 + 0.15], ACT_COLOR, [sk('post_attn_norm')], 0.9)
+    b.flow(normStage, 'map', [{ dst: postNorm.id, a: attnOut.id }])
+    b.arrow(`${p}a_ao_pan`, [lnC, yO - fH - 0.15], [lnC, postNorm.y + postNorm.dy / 2 + 0.15], ACT_COLOR, [normStage], 0.9)
     return { attnOut: postNorm, y: postNorm.y + postNorm.dy / 2 }
   }
   b.flow(sk('post_attn_norm'), 'map', [{ dst: attnOut.id, a: attnOut.id }])

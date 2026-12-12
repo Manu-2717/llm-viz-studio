@@ -10,7 +10,7 @@ import {
   triggerDownload,
 } from '../../shared/api/api'
 import { fmtParams, fmtNum, type ArchSpec } from '../../shared/model-metadata/types'
-import { isLayerMoe, verifySpecAgainstTensors } from '../../engine/spec'
+import { usesRope, isLayerMoe, verifySpecAgainstTensors } from '../../engine/spec'
 import { annotate } from '../../graph/mapping'
 import type { MetadataCoverage, TensorInfo } from '../../graph/types'
 import { buildSemanticTree } from '../../engine/semantic/tree'
@@ -1122,7 +1122,7 @@ export default function DiagramView({ model }: { model: string }) {
       ['KV Heads / Groups', fmtNum(spec.attention?.num_kv_heads)],
       ['FFN Intermediate', fmtNum(spec.intermediate_size)],
       ['Normalization', `${spec.norm_type || '—'} (${spec.norm_mode})`],
-      ['Position Encoding', spec.positional || '—'],
+      ['Position Encoding', spec.rope_layers ? (usesRope(spec, selectedLayer) ? 'RoPE' : 'NoPE') : spec.positional || '—'],
       ['Tied Embeddings', spec.tied_embeddings ? 'Yes (shared with embed_tokens)' : 'No (separate lm_head)'],
       ['KV Cache / Token', formatBytes(spec.kv_cache_per_token_bytes), spec.kv_cache_note || undefined],
       ['Context Length', spec.context_length ? `${fmtNum(spec.context_length)} tokens` : '—'],
@@ -1271,7 +1271,8 @@ export default function DiagramView({ model }: { model: string }) {
                   const tags: string[] = []
                   if (spec.fusion?.cross_attention_layers?.includes(i)) tags.push('Cross-Attn')
                   const lt = spec.layer_types?.[i]
-                  if (lt === 'full_attention') tags.push('Full Attn')
+                  if (spec.rope_layers) tags.push(usesRope(spec, i) ? 'RoPE' : 'NoPE')
+                  else if (lt === 'full_attention') tags.push('Full Attn')
                   else if (lt === 'sliding_attention') tags.push('Sliding')
                   if (spec.moe && !isLayerMoe(spec, i)) tags.push('Dense')
                   const suffix = tags.length > 0 ? ` (${tags.join(', ')})` : ''

@@ -5,7 +5,7 @@ from .graph import ArchGraph, GraphEdge, GraphNode, TensorRef
 from .mapping import annotate
 
 DENSE_TYPES = {"llama", "qwen2", "qwen3", "qwen", "mistral", "gemma", "gemma2", "gemma3",
-               "phi3", "olmo2", "granite", "lfm2", "glm", "falcon", "starcoder", "gpt2", "gpt_oss"}
+               "phi3", "olmo2", "olmo3", "smollm3", "granite", "lfm2", "glm", "falcon", "starcoder", "gpt2", "gpt_oss"}
 MOE_TYPES = {"deepseek_v3", "deepseek_v2", "qwen3_moe", "qwen3_vl_moe", "qwen3_next", "mixtral", "glm4_moe"}
 
 def _tref(t) -> TensorRef:
@@ -322,7 +322,9 @@ def build_graph(model_id: str, spec, tensors: list, available: bool, note: str |
     pre = f"{bp}:"
     # Block internals (only if tensor evidence exists for this layer)
     if available and any(t.layer == rep for t in text_tensors):
-        n1, n2 = _group(text_tensors, rep, "input_norm"), _group(text_tensors, rep, "post_attn_norm")
+        post = spec.norm_mode == "post"
+        n1 = _group(text_tensors, rep, "post_attn_norm" if post else "input_norm")
+        n2 = _group(text_tensors, rep, "post_ffn_norm" if post else "post_attn_norm")
         N(pre + "norm1", "RMSNorm/LayerNorm 1", "norm", level=2, parent=bp, layer=rep, component="text", ts=n1, conf="verified" if n1 else "inferred")
         N(pre + "norm2", "RMSNorm/LayerNorm 2", "norm", level=2, parent=bp, layer=rep, component="text", ts=n2, conf="verified" if n2 else "inferred")
 
@@ -330,7 +332,7 @@ def build_graph(model_id: str, spec, tensors: list, available: bool, note: str |
         post_ffn_n = _group(text_tensors, rep, "post_ffn_norm")
         if pre_ffn_n:
             N(pre + "pre_ffn_norm", "Pre-FFN Norm", "norm", level=2, parent=bp, layer=rep, component="text", ts=pre_ffn_n, conf="verified")
-        if post_ffn_n:
+        if post_ffn_n and not post:
             N(pre + "post_ffn_norm", "Post-FFN Norm", "norm", level=2, parent=bp, layer=rep, component="text", ts=post_ffn_n, conf="verified")
 
         q_all = _group(text_tensors, rep, "attention")
@@ -365,11 +367,17 @@ def build_graph(model_id: str, spec, tensors: list, available: bool, note: str |
         elif fused:
             N(pre + "attn_qkv", "Fused QKV projection", "attention", level=2, parent=bp, layer=rep, component="text", ts=fused, in_dim=spec.hidden_size, out_dim=_dim(fused))
             N(pre + "attn_o", "O projection", "attention", level=2, parent=bp, layer=rep, component="text", ts=op, in_dim=spec.attention.num_heads * spec.attention.head_dim, out_dim=spec.hidden_size)
-            E(pre + "norm1", pre + "attn_qkv"); E(pre + "attn_qkv", pre + "attn_o")
+            E(bp if post else pre + "norm1", pre + "attn_qkv")
+            E(pre + "attn_qkv", pre + "attn_o")
+            if post:
+                E(pre + "attn_o", pre + "norm1")
         elif q_only:
             N(pre + "attn_qkv", "Q/K/V projections", "attention", level=2, parent=bp, layer=rep, component="text", ts=q_only, in_dim=spec.hidden_size, out_dim=_dim(q_only))
             N(pre + "attn_o", "O projection", "attention", level=2, parent=bp, layer=rep, component="text", ts=op, in_dim=spec.attention.num_heads * spec.attention.head_dim, out_dim=spec.hidden_size)
-            E(pre + "norm1", pre + "attn_qkv"); E(pre + "attn_qkv", pre + "attn_o")
+            E(bp if post else pre + "norm1", pre + "attn_qkv")
+            E(pre + "attn_qkv", pre + "attn_o")
+            if post:
+                E(pre + "attn_o", pre + "norm1")
         else:
             cross_ts = [t for t in text_tensors if t.layer == rep and t.category == "cross_attention"]
             if cross_ts:
@@ -377,9 +385,12 @@ def build_graph(model_id: str, spec, tensors: list, available: bool, note: str |
                 E(pre + "norm1", pre + "cross_attn")
             else:
                 N(pre + "attn", "Attention (no tensor evidence)", "attention", level=2, parent=bp, layer=rep, component="text", conf="unknown")
-                E(pre + "norm1", pre + "attn")
+                if post:
+                    E(pre + "attn", pre + "norm1", conf="inferred")
+                else:
+                    E(pre + "norm1", pre + "attn")
 
-        if spec.positional == "rope":
+        if spec.positional == "rope" and (not spec.rope_layers or (0 <= rep < len(spec.rope_layers) and spec.rope_layers[rep])):
             N(pre + "rope", "RoPE", "op", level=2, parent=bp, layer=rep, component="text", conf="inferred", ev="positional=rope in config")
         N(pre + "softmax", "Softmax attention", "op", level=2, parent=bp, layer=rep, component="text", conf="inferred", ev="standard attention rule")
         if qk_norm:
@@ -392,7 +403,8 @@ def build_graph(model_id: str, spec, tensors: list, available: bool, note: str |
         router = _group(text_tensors, rep, "router")
         shared = _group(text_tensors, rep, "shared_expert")
         experts = [t for t in text_tensors if t.layer == rep and t.category == "moe_expert"]
-        if is_moe and _is_moe_layer(spec, rep) and (router or experts):
+        routed = is_moe and _is_moe_layer(spec, rep) and (router or experts)
+        if routed:
             expert_indices = {t.expert for t in experts if t.expert is not None}
             expert_evidence = (
                 f"{len(expert_indices)} named experts in layer {rep} (showing first 20)"
@@ -413,10 +425,15 @@ def build_graph(model_id: str, spec, tensors: list, available: bool, note: str |
               level=2, parent=bp, layer=rep, component="text", ts=mlp + gate_up, conf="verified",
               in_dim=spec.hidden_size, out_dim=_dim(mlp + gate_up))
             N(pre + "silu", f"{spec.activation} activation", "op", level=2, parent=bp, layer=rep, component="text", conf="inferred", ev=f"activation={spec.activation}")
-            E(pre + "norm2", pre + "mlp"); E(pre + "mlp", pre + "silu")
+            E(pre + "mlp", pre + "silu")
         else:
             N(pre + "mlp", "Feed-forward (no tensor evidence)", "mlp", level=2, parent=bp, layer=rep, component="text", conf="unknown")
-            E(pre + "norm2", pre + "mlp")
+        if not routed:
+            if post:
+                E(pre + "norm1", pre + "mlp", kind="residual", conf="inferred")
+                E(pre + "mlp", pre + "norm2")
+            else:
+                E(pre + "norm2", pre + "mlp")
 
         unk = [t for t in text_tensors if t.layer == rep and t.module == "unknown"]
         if unk:

@@ -52,11 +52,11 @@ export function buildCondensedLayer(
         ? 'Windowed Attn'
         : undefined
   const normMeta = cfg.normMode === 'sandwich' ? '4-Norm Sandwich' : cfg.topology === 'parallel' ? 'Parallel' : undefined
-  const layerMeta = [attnMeta, cfg.moe ? `MoE Top-${cfg.moe.k}` : undefined, normMeta].filter(Boolean).join(' · ') || undefined
+  const layerMeta = [attnMeta, cfg.skipRope ? 'NoPE' : undefined, cfg.moe ? `MoE Top-${cfg.moe.k}` : undefined, normMeta].filter(Boolean).join(' · ') || undefined
   const res = b.mk({
     id: `${p}res`,
     name: `Residual after ${stream === 'vision' ? 'vision ' : ''}layer ${layer}`,
-    desc: `Residual stream after layer ${layer}${layerMeta ? ` (${layerMeta})` : ''}. Every layer has the same structure as the opened layer, with its own weights.`,
+    desc: `Residual stream after layer ${layer}${layerMeta ? ` (${layerMeta})` : ''}.`,
     role: 'act',
     xc: 0,
     w: WT,
@@ -119,7 +119,7 @@ export function buildCondensedLayer(
   })
   b.stream(`${p}s`, residIn.y - residIn.dy / 2, top, WT * 0.38, [])
   if (isSelectedOverview) {
-    const keys = ['norm_1', 'attention', 'qkv_proj', 'qk_norm', 'rope', 'attn_scores_softmax', 'attn_context', 'o_proj', 'post_attn_norm']
+    const keys = ['norm_1', 'attention', 'qkv_proj', 'qk_norm', ...(cfg.rope === 'none' ? [] : ['rope']), 'attn_scores_softmax', 'attn_context', 'o_proj', 'post_attn_norm']
     for (const k of keys) b.flow(sk(k), 'map', [{ dst: res.id, a: residIn.id }], [attn.id])
     const mk2 = ['norm_2', 'ffn_or_moe', 'moe_router', 'moe_experts', 'ffn_gate_up', 'ffn_fc1', 'ffn_activation', 'ffn_down', 'ffn_fc2', 'post_ffn_norm']
     for (const k of mk2) b.flow(sk(k), 'map', [{ dst: res.id, a: residIn.id }], [mlp.id])
@@ -176,12 +176,26 @@ export function buildLayerStack(
   if (beforePairs.length) b.flow(stackKey('before'), 'cascade', beforePairs, beforePairs.map(mlpOf))
   if (afterPairs.length) b.flow(stackKey('after'), 'cascade', afterPairs, afterPairs.map(mlpOf))
   const word = st.stream === 'vision' ? 'Vision layer' : 'Layer'
-  const words = st.stream === 'vision' ? 'vision layers' : 'layers'
+  const cfg = cfgForLayer(selected)
+  const summary = [
+    cfg.slidingWindow ? `Window ${fmtNum(cfg.slidingWindow)}` : cfg.hasAttention ? `${cfg.nh} heads` : 'Token mixer',
+    cfg.rope === 'rope' ? 'RoPE' : cfg.skipRope ? 'NoPE' : '',
+    cfg.qkNorm ? 'QK-Norm' : '',
+  ].filter(Boolean).join(' · ')
   const before = condensedIds.filter(id => (b.blockById.get(id)?.layer ?? 0) < selected)
   const after = condensedIds.filter(id => (b.blockById.get(id)?.layer ?? 0) > selected)
-  if (before.length) b.section(`${st.stream}_stack_before`, `${word}s 0-${selected - 1}`, `${selected} ${words}, same structure`, before)
-  b.section(`${st.stream}_opened`, `${word} ${selected} of ${numLayers}${detailed ? ' (opened)' : ''}`, detailed ? 'norm, attention, MLP in detail' : 'attention + MLP', opened, '#0369a1')
-  if (after.length) b.section(`${st.stream}_stack_after`, `${word}s ${selected + 1}-${numLayers - 1}`, `${numLayers - selected - 1} more ${words}, same structure, own weights`, after)
+  if (before.length) b.section(`${st.stream}_stack_before`, `${word}s 0-${selected - 1}`, 'Before selected layer', before)
+  // Sequential layers have a natural camera boundary at the first residual add.
+  const split = opened.indexOf(`${cfg.prefix}L${selected}_res1`) + 1
+  if (split > 0 && split < opened.length) {
+    const mixer = cfg.hasAttention ? 'Attention' : 'Mixer'
+    b.section(`${st.stream}_opened`, `${word} ${selected} · ${mixer}`, summary, opened.slice(0, split), '#0369a1')
+    const ffn = cfg.moe ? `Top-${cfg.moe.k} of ${cfg.moe.E} experts` : `${fmtNum(cfg.H)} → ${fmtNum(cfg.I)} → ${fmtNum(cfg.H)}`
+    b.section(`${st.stream}_ffn`, `${word} ${selected} · ${cfg.moe ? 'MoE' : 'MLP'}`, ffn, opened.slice(split), '#17714f')
+  } else {
+    b.section(`${st.stream}_opened`, `${word} ${selected}`, summary, opened, '#0369a1')
+  }
+  if (after.length) b.section(`${st.stream}_stack_after`, `${word}s ${selected + 1}-${numLayers - 1}`, 'After selected layer', after)
   return { bottom: y, residOut: res, openedIds: opened }
 }
 

@@ -1,3 +1,4 @@
+import { usesRope } from '../spec'
 import { renderTensorScene, type DiagramCamera } from './tensorScene'
 import { SVG, escapeHtml, fmtParams } from '../render/svg'
 import { accentFor, scopeId, stylesheet, pillTint } from '../render/tokens'
@@ -330,7 +331,7 @@ export function renderSemanticDiagram(
     }
 
     // Left-side RoPE pill for pure LLM
-    if (spec.modality === 'llm' && spec.positional === 'rope' && attn) {
+    if (spec.modality === 'llm' && usesRope(spec, L) && attn) {
       const ropeCx = 145
       const ropeY = attn.y + attn.height / 2 - 26
       g.rect(ropeCx - 105, ropeY, 210, 52, 14, 'pill')

@@ -13,6 +13,8 @@ import { buildModelAtlas, registerFlowAnimator, resolveFlowAnimator, type AtlasL
 import { MASK } from './core'
 import { listPlugins, registerMixer, registerProjector, registerVision } from './plugins'
 import { buildTokenMixer } from './parts/tokenMixer'
+import olmo3 from '../../../../../backend/tests/fixtures/olmo3_7b.json'
+import smollm3 from '../../../../../backend/tests/fixtures/smollm3_3b.json'
 import qwen3 from './__fixtures__/Qwen_Qwen3-0.6B.json'
 import gemma3 from './__fixtures__/unsloth_gemma-3-4b-it.json'
 import qwen25vl from './__fixtures__/Qwen_Qwen2.5-VL-7B-Instruct.json'
@@ -25,6 +27,8 @@ import gemma2 from './__fixtures__/unsloth_gemma-2-2b.json'
 import llava from './__fixtures__/llava-hf_llava-1.5-7b-hf.json'
 
 const FIXTURES: Record<string, Record<string, unknown>> = {
+  'allenai/Olmo-3-7B-Instruct': olmo3,
+  'HuggingFaceTB/SmolLM3-3B': smollm3,
   'Qwen/Qwen3-0.6B': qwen3,
   'google/gemma-3-4b-it': gemma3,
   'Qwen/Qwen2.5-VL-7B-Instruct': qwen25vl,
@@ -38,7 +42,7 @@ const FIXTURES: Record<string, Record<string, unknown>> = {
 }
 
 function build(spec: ArchSpec, preset: DetailPreset, layer = 0): { timeline: FlowStage[]; atlas: AtlasLayout } {
-  const timeline = buildFlowTimeline(spec, buildSemanticTree(spec, []), null, {
+  const timeline = buildFlowTimeline(spec, buildSemanticTree(spec, [], layer, layer), null, {
     prompt: DEFAULT_FLOW_PROMPT,
     preset,
     selectedLayer: layer,
@@ -107,6 +111,31 @@ describe('layer-by-layer steps', () => {
 })
 
 describe('architecture accuracy', () => {
+  it('OLMo 3 normalizes branch outputs and switches to global attention on layer 3', () => {
+    const s = parseConfig(olmo3, 'olmo3')
+    expect(s.norm_mode).toBe('post')
+    expect(s.attention).toMatchObject({ qk_norm: true, qk_norm_per_head: false })
+    const { atlas } = build(s, 3, 2)
+    expect(atlas.blockById.get('tL2_h0_scores')?.mask).toBe(MASK.sliding)
+    expect(build(s, 3, 3).atlas.blockById.get('tL3_h0_scores')?.mask).toBe(MASK.causal)
+    expect(atlas.flows.get('norm_1')?.pairs[0]).toMatchObject({ a: 'tL2_attn_out', dst: 'tL2_post_attn_ln' })
+    expect(atlas.flows.get('norm_2')?.pairs[0]).toMatchObject({ a: 'tL2_mlp_out', dst: 'tL2_post_ffn_ln' })
+  })
+
+  it('SmolLM3 skips rotary operations across the tree, atlas and walkthrough', () => {
+    const s = parseConfig(smollm3, 'smollm3')
+    expect(s.rope_layers?.filter(x => !x)).toHaveLength(9)
+    for (const layer of [2, 3, 4, 35]) {
+      const expected = (layer + 1) % 4 !== 0
+      const { atlas, timeline } = build(s, 3, layer)
+      expect(JSON.stringify(buildSemanticTree(s, [], layer)).includes(`layer_${layer}_rope`)).toBe(expected)
+      expect(atlas.flows.has('rope')).toBe(expected)
+      expect(timeline.some(stage => stage.id === 'rope')).toBe(expected)
+    }
+    expect(parseConfig({ ...smollm3, no_rope_layers: null }, 'interval').rope_layers).toEqual(s.rope_layers)
+    expect(parseConfig({ ...smollm3, no_rope_layer_interval: 1 }, 'explicit').rope_layers).toEqual(s.rope_layers)
+  })
+
   it('Gemma 2 alternates local (sliding) and global attention layers', () => {
     const s = spec('google/gemma-2-2b')
     expect(s.layer_types?.slice(0, 4)).toEqual(['sliding_attention', 'full_attention', 'sliding_attention', 'full_attention'])

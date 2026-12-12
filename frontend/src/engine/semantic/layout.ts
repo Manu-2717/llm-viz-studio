@@ -1,3 +1,4 @@
+import { usesRope } from '../spec'
 import type { ArchSpec } from '../spec'
 import type {
   SemanticNode,
@@ -1468,7 +1469,7 @@ function computeVlmLayout(root: SemanticNode, spec: ArchSpec, state: WorkspaceSt
     const attnCallout: [string, string][][] = [
       [[`${a.num_heads} `, 'accent'], ['Q heads', ''], ...(a.kind === 'GQA' || a.kind === 'MQA' ? [[' / ', ''], [`${a.num_kv_heads} `, 'accent'], ['KV', '']] as [string, string][] : [])],
     ]
-    if (a.sliding_window) {
+    if (a.sliding_window && (!spec.layer_types || spec.layer_types[state.selectedLayer] === 'sliding_attention')) {
       attnCallout.push([['sliding W=', ''], [fmtCount(a.sliding_window), 'accent'], ...(spec.layer_types ? [[' (hybrid)', '']] as [string, string][] : [])])
     }
     if (llmStack.attnLayouted) {
@@ -1736,7 +1737,7 @@ export function computeDiagramLayout(
   if (a.kind === 'GQA' || a.kind === 'MQA') {
     headLines.push([[`${a.num_kv_heads} `, 'accent'], ['KV groups', '']])
   }
-  if (a.sliding_window) {
+  if (a.sliding_window && (!spec.layer_types || spec.layer_types[state.selectedLayer] === 'sliding_attention')) {
     headLines.push([['sliding window of ', ''], [fmtCount(a.sliding_window), 'accent'], [' tokens', '']])
   }
   if (a.qk_norm) {
@@ -1776,8 +1777,8 @@ export function computeDiagramLayout(
         [['context length', '']],
         [['of ', ''], [ctxStr(spec.context_length), 'accent'], [' tokens', '']],
       ],
-      targetX: spec.positional === 'rope' ? 58 : layoutedEmb.leftX,
-      targetY: spec.positional === 'rope' ? blockStack.attnLayouted.y + blockStack.attnLayouted.height / 2 + 20 : embTop + 30,
+      targetX: usesRope(spec, state.selectedLayer) ? 58 : layoutedEmb.leftX,
+      targetY: usesRope(spec, state.selectedLayer) ? blockStack.attnLayouted.y + blockStack.attnLayouted.height / 2 + 20 : embTop + 30,
     })
   }
 

@@ -17,7 +17,9 @@ export function buildLayerHeader(ctx: LayerCtx, mixerLabel: string, ffnLabel: st
     b,
     `${p}hdr`,
     `${layerWord} ${layer} of ${numLayers}  (opened)`,
-    `${normTag} -> ${attnTag} -> ${ffnLabel}${topo}`,
+    cfg.normMode === 'post'
+      ? `${attnTag} -> ${normTag} -> ${ffnLabel} -> ${normTag}`
+      : `${normTag} -> ${attnTag} -> ${ffnLabel}${topo}`,
     headerX,
     ctx.topY + 0.4,
     [sk('attention'), sk('norm_1')],
@@ -36,6 +38,8 @@ export interface NormResult {
  */
 export function buildNormPart(ctx: LayerCtx, which: 1 | 2, input: AtlasBlock, top: number): NormResult {
   const { b, cfg, T, H, WT, sk, stream, layer, p, fH, lnC, lnR, tokenDim, chanDim } = ctx
+  // Post-norm branches consume the residual directly. Their outputs are normalized below.
+  if (cfg.normMode === 'post') return { ln: input, y: top }
   let y = top
   const agg = b.mk({
     id: `${p}ln${which}_agg`,

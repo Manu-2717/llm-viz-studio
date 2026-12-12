@@ -88,7 +88,7 @@ export function buildModelAtlas(spec: ArchSpec, opts: AtlasOptions): AtlasLayout
     if (spec.modality === 'vision') heroIds.push(...stack.openedIds.slice(0, 18))
     const voutStart = b.blocks.length
     const vout = visionPlugin.buildOutput(st, spec, Tv, stack.bottom - 1, stack.residOut, opts.visionPredictions ?? [])
-    b.section('vision_output', 'Vision output', spec.modality === 'vision' ? 'post-norm + classifier' : 'post-norm features', b.blocks.slice(voutStart).filter(x => x.render === 'tensor').map(x => x.id), '#6337b3')
+    b.section('vision_output', 'Vision output', spec.modality === 'vision' ? 'post-norm + classifier' : 'post-norm features', b.blocks.slice(voutStart).map(x => x.id), '#6337b3')
     if (spec.modality === 'vlm' && spec.projector && spec.fusion?.strategy !== 'cross_attention') {
       imageTokens = Math.max(1, grid.mergedTokens || 1)
     }
@@ -115,7 +115,7 @@ export function buildModelAtlas(spec: ArchSpec, opts: AtlasOptions): AtlasLayout
     const startStream = b.streams.length
     const tinStart = b.blocks.length
     const tin = buildTextInput(st, spec, tiles, spans, T, 0, imageTokens)
-    b.section('text_input', 'Input + embedding', `${T} tokens -> ${T} x ${fmtNum(spec.hidden_size)}`, b.blocks.slice(tinStart).map(x => x.id), '#17714f')
+    b.section('text_input', 'Token embedding', `${T} tokens · ${T} × ${fmtNum(spec.hidden_size)}`, b.blocks.slice(tinStart).map(x => x.id), '#17714f')
     heroIds.push('tokens_row', 'token_ids', 'w_embed', 'resid0')
     const nL = Math.max(1, spec.num_layers)
     const sel = Math.max(0, Math.min(nL - 1, opts.selectedLayer))
@@ -124,7 +124,7 @@ export function buildModelAtlas(spec: ArchSpec, opts: AtlasOptions): AtlasLayout
     if (spec.modality !== 'vlm') heroIds.push(...stack.openedIds.slice(0, 18))
     const toutStart = b.blocks.length
     buildTextOutput(st, spec, T, stack.bottom - 1, stack.residOut, opts.predictions ?? [])
-    b.section('text_output', 'Output head', `next-token scores over ${fmtNum(spec.vocab_size ?? 0)} words`, b.blocks.slice(toutStart).filter(x => x.render === 'tensor').map(x => x.id), '#9a5a0b')
+    b.section('text_output', 'Output head', `${fmtNum(spec.vocab_size ?? 0)} vocabulary logits`, b.blocks.slice(toutStart).map(x => x.id), '#9a5a0b')
 
     if (hasVision && projOut) {
       // Place the text column to the right of the vision column, starting where the projector ends.
@@ -160,6 +160,25 @@ export function buildModelAtlas(spec: ArchSpec, opts: AtlasOptions): AtlasLayout
     }
   }
 
+  // Give the long decoder stack more horizontal space. Apply the same layout transform
+  // to connectors and labels before measuring sections, hit targets and camera bounds.
+  if (spec.modality === 'llm') {
+    const widthScale = detailed ? 1.65 : 1.35
+    for (const block of b.blocks) {
+      block.x *= widthScale
+      block.dx *= widthScale
+    }
+    for (const arrow of b.arrows) {
+      arrow.from[0] *= widthScale
+      arrow.to[0] *= widthScale
+    }
+    for (const text of b.texts) text.x *= widthScale
+    for (const stream of b.streams) {
+      stream.x *= widthScale
+      stream.w *= widthScale
+    }
+  }
+
   const bounds = new THREE.Box3()
   for (const blk of b.blocks) {
     bounds.expandByPoint(new THREE.Vector3(blk.x - blk.dx / 2, blk.y - blk.dy / 2, blk.z - blk.dz / 2))
@@ -177,10 +196,10 @@ export function buildModelAtlas(spec: ArchSpec, opts: AtlasOptions): AtlasLayout
       if (!blk) continue
       top = Math.max(top, blk.y + blk.dy / 2)
       bottom = Math.min(bottom, blk.y - blk.dy / 2)
-      if (blk.render === 'tensor') maxX = Math.max(maxX, blk.x + blk.dx / 2)
+      if (blk.render === 'tensor' || blk.render === 'predictions') maxX = Math.max(maxX, blk.x + blk.dx / 2)
     }
     if (!Number.isFinite(top) || !Number.isFinite(maxX)) continue
-    sections.push({ id: def.id, title: def.title, subtitle: def.subtitle, x: maxX + 30, top, bottom, z: 0, color: def.color })
+    sections.push({ blockIds: def.ids, id: def.id, title: def.title, subtitle: def.subtitle, x: maxX + 30, top, bottom, z: 0, color: def.color })
   }
 
   return {

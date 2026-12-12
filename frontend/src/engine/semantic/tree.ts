@@ -1,3 +1,4 @@
+import { usesRope } from '../spec'
 import type { ArchSpec, FusionSpec, ProjectorSpec, VisionSpec, ParamSource } from '../spec'
 import { isLayerMoe } from '../spec'
 import type { ModelComponent, TensorInfo, TensorRef } from '../../graph/types'
@@ -679,7 +680,7 @@ function buildTextAttentionNode(
         default_detail_level: 2,
         description: 'Multimodal 3D Rotary Position Embedding partitioning head dims across temporal, height, and width coordinates.',
       })
-    } else if (spec.positional === 'rope') {
+    } else if (usesRope(spec, L)) {
       attnChildren.push({
         id: `layer_${L}_rope`,
         kind: 'rope_op',
@@ -1376,7 +1377,7 @@ function buildTextDecoderNodes(
       component: 'text',
       ts: norm2Ts.length > 0 ? norm2Ts : norm1Ts,
       fallbackEvidence: `model.layers.${L}.post_attention_layernorm.weight`,
-      description: 'OLMo2 Post-LN: normalizes attention output before residual add.',
+      description: 'Post-LN: normalizes attention output before residual add.',
     })
     const postFfnNorm = buildNormNode({
       id: `layer_${L}_norm2`,
@@ -1389,7 +1390,7 @@ function buildTextDecoderNodes(
       component: 'text',
       ts: postFfnNormTs.length > 0 ? postFfnNormTs : norm2Ts,
       fallbackEvidence: `model.layers.${L}.post_feedforward_layernorm.weight`,
-      description: 'OLMo2 Post-LN: normalizes FFN output before residual add.',
+      description: 'Post-LN: normalizes FFN output before residual add.',
     })
     blockChildren.push(attnNode, postAttnNorm, res1Node, ffnNode, postFfnNorm, res2Node)
     blockOrderLabel = 'Attention → Post-Attn Norm → Res1 → FFN → Post-FFN Norm → Res2'

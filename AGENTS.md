@@ -65,6 +65,8 @@ Read the relevant guide(s) **before** modifying a subsystem:
 
 ---
 
+The OLMo 3 and SmolLM3 presets share configs under `backend/tests/fixtures/` between Pytest and the atlas Vitest suite. Check layers 2 and 3 when changing mask or rotary behavior.
+
 ## 5. Development & Verification Commands
 
 Run from repository root unless noted:

@@ -34,6 +34,14 @@ Rather than hardcoding model branches inside the WebGL loop, the 3D builder uses
   - Dynamic animation uniforms: `uFill` (sweep progress), `uBandA` / `uBandB` (highlighted row/column operand bands), `uFocusCell` (hovered cell), and theme-synced `uBg` (`#0f172a` in dark mode, `STUDIO_BG` in light mode).
 - `Scene3DCanvas` subscribes to `themechange` and `[atlas, theme]` to update WebGL `clearColor`, background gradient textures, `uBg` uniforms, 3D text planes, and section subtitle pills cleanly without snapping the camera (`prevSpecRef.current !== spec`).
 
+### Explore shortcuts and depth cues
+
+Each section retains its block IDs. The numbered camera shortcuts fit their combined bounds and **Fit model** restores the complete scene. Sequential layers split at the first residual addition so attention and FFN can be inspected separately. On narrow canvases the shortcuts scroll horizontally along the bottom.
+
+The tensor shader separates the lit top from the darker side faces. Major grid markers soften when zoomed out. The dotted backdrop and section labels render in WebGL for PNG capture. The legend filters roles to the current scene.
+
+For post-norm layers the mixer and FFN consume the residual stream directly. The `norm_1` and `norm_2` steps rescale the branch outputs. NoPE layers omit the rotary step from both the timeline and the atlas.
+
 ### Camera Navigation, Orbit & Screen-Space Panning
 - Powered by Three.js `OrbitControls` with:
   - `controls.screenSpacePanning = true`
