@@ -1,5 +1,5 @@
 import { deltaSteps } from './delta'
-import { deltaAt, usesRope } from '../spec'
+import { tableAt, deltaAt, usesRope } from '../spec'
 import { isLayerMoe, type ArchSpec, type VisionSpec, type ProjectorSpec } from '../spec'
 import type { DetailPreset, DiagramLayout, SemanticNode } from './types'
 
@@ -1200,6 +1200,27 @@ function buildDecoderLayerAndHeadStages(opts: {
     minPreset: 1,
   }
 
+  const table = tableAt(spec, L)
+  if (table) {
+    const lookup = resolver.pick([`layer_${L}_ngram_table`])
+    const update = resolver.pick([`layer_${L}_ple_update`])
+    const heads = (table.order - 1) * table.headsPerOrder
+    stages.push({
+      id: 'ngram_table', title: 'N-gram table lookup', role: 'weights',
+      subtitle: `${heads} hashed rows per token · ${table.width} features per row`,
+      formula: 'E = concat(table[hash(token history) % head sizes + offsets])',
+      targetNodeIds: lookup, edgeFlowFromIds: resolver.pick(['tokens_io']), edgeFlowToIds: update,
+      tensorShape: `[1, ${S}, ${heads * table.width}]`, minPreset: 1,
+    }, {
+      id: 'ple_update', title: 'Gated n-gram injection', role: 'aggregate',
+      subtitle: `Per-stream gates · causal kernel ${table.kernel} · dilation ${table.order}`,
+      formula: 'G = gate(X, K(E)) ⊙ V(E), X ← X + G + SiLU(Conv1d(RMSNorm(G)))',
+      targetNodeIds: update, edgeFlowFromIds: [...incomingNodeIds, ...lookup], edgeFlowToIds: resolver.pick([norm1Id]),
+      tensorShape: `[1, ${S}, ${(spec.delta?.streams ?? 1) * H}]`, minPreset: 1,
+    })
+    norm1Stage.edgeFlowFromIds = update
+  }
+
   const attnMacroStage: RawFlowStage = {
     id: 'attention',
     title: isCrossLayer
@@ -1757,6 +1778,7 @@ const STAGE_ANIMATION_KIND_MAP: Record<string, FlowAnimationKind> = {
   input_tokens: 'tokens',
   tokenizer: 'tokens',
   embed_tokens: 'embed',
+  ngram_table: 'embed',
   image_input: 'patchify',
   patch_embed: 'patchify',
   cls_pos_embed: 'patchify',
@@ -2134,7 +2156,7 @@ function insertLayerStackStages(
       count: spec.num_layers,
       selected: L,
       container: 'layers_container',
-      firstIds: ['norm_1', 'attention'],
+      firstIds: ['ngram_table', 'norm_1', 'attention'],
       lastId: 'residual_2',
       width: spec.hidden_size,
       word: 'Layer',
@@ -2190,6 +2212,8 @@ function candidateStageIdsForNode(nodeId: string): string[] {
   }
 
   if (nodeId.startsWith('layer_')) {
+    if (nodeId.endsWith('_ngram_table')) return ['ngram_table']
+    if (nodeId.endsWith('_ple_update')) return ['ple_update']
     if (nodeId.endsWith('_norm1')) return ['norm_1']
     if (nodeId.endsWith('_post_attn_norm')) return ['post_attn_norm', 'residual_1']
     if (nodeId.endsWith('_res1')) return ['residual_1']

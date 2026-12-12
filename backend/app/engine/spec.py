@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
+from math import isqrt
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -219,6 +220,48 @@ class FusionSpec(BaseModel):
     image_token_index: int | None = None
 
 
+class NgramTable(BaseModel):
+    layer: int
+    order: int
+    headsPerOrder: int
+    rows: int
+    width: int
+    shards: int
+    kernel: int
+
+
+def _ngram_tables(cfg: dict) -> list[NgramTable]:
+    ids = cfg.get("ple_layer_ids")
+    if not isinstance(ids, list) or not ids or len(ids) > 256:
+        return []
+    layers = cfg.get("num_hidden_layers")
+    if type(layers) is not int or not all(type(i) is int and 0 < i <= layers for i in ids):
+        return []
+    order, per = cfg.get("ngram_size"), cfg.get("heads_per_ngram")
+    base, pad = cfg.get("ngram_vocab_size_base"), cfg.get("make_ngram_vocab_size_divisible_by")
+    dim, shards, kernel = cfg.get("ple_embed_dim"), cfg.get("split_ngram_parts", 1), cfg.get("ple_conv_kernel_size")
+    if not all(type(n) is int and 0 < n <= 2**31 for n in (order, per, base, pad, dim, shards, kernel)):
+        return []
+    heads = (order - 1) * per
+    if not heads or heads * len(ids) > 1024 or dim % heads:
+        return []
+
+    # Prime-sized hash buckets continue across layers. Only the table is padded.
+    bucket = base - 1
+    tables = []
+    for layer in ids:
+        total = 0
+        for _ in range(heads):
+            bucket += 1
+            while bucket < 2 or any(bucket % i == 0 for i in range(2, isqrt(bucket) + 1)):
+                bucket += 1
+            total += bucket
+        tables.append(NgramTable(layer=layer - 1, order=order, headsPerOrder=per,
+                                 rows=((total + pad - 1) // pad) * pad, width=dim // heads,
+                                 shards=shards, kernel=kernel))
+    return tables
+
+
 class DeltaSpec(BaseModel):
     keyHeads: int
     valueHeads: int
@@ -227,7 +270,7 @@ class DeltaSpec(BaseModel):
     kernel: int
     streams: int | None = None
     indexBudget: int | None = None
-    pleLayers: list[int] = []
+    tables: list[NgramTable] = Field(default_factory=list)
 
     def params(self, h: int) -> int:
         v = self.valueHeads * self.valueDim
@@ -242,7 +285,7 @@ def _delta_spec(cfg: dict, model_type: str) -> DeltaSpec | None:
     if not all(type(x) is int and x > 0 for x in dims):
         return None
     return DeltaSpec(keyHeads=dims[0], valueHeads=dims[1], keyDim=dims[2], valueDim=dims[3], kernel=dims[4],
-                     streams=cfg.get("hc_count"), indexBudget=cfg.get("indexer_budget"), pleLayers=cfg.get("ple_layer_ids") or [])
+                     streams=cfg.get("hc_count"), indexBudget=cfg.get("indexer_budget"), tables=_ngram_tables(cfg))
 
 
 class ArchSpec(BaseModel):

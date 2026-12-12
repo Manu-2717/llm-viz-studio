@@ -9,7 +9,7 @@ Transform Hugging Face model configurations and SafeTensors checkpoints into acc
 
 - **LLMs, Pure Vision Encoders, and Multimodal VLMs**:
   - **LLMs**: Llama / SmolLM2, Qwen 2 / 2.5 / 3 / 3.5 (GQA, QK-Norm, MoE), DeepSeek-V3 (MLA + heterogeneous Dense/MoE layers), Gemma 2 / 3 (4-norm sandwich), OLMo2 (post-norm), Phi-3/4 (fused QKV/Gate-Up), Mixtral, and GPT-2 (learned positional embeddings + Conv1D + 2-layer MLP).
-  - **Hybrid decoders**. Choose Qwen 4 35B-A3B, its FP8 variant or Qwen 3.5 0.8B under Vision-Language. Switch the text layer from 2 to 3 in Deep view to compare Gated DeltaNet with attention in 2D or 3D.
+  - **Hybrid decoders**. Choose Qwen 4 35B-A3B, its FP8 variant or Qwen 3.5 0.8B under Vision-Language. Select Text 1 in Qwen 4 for its n-gram table. Switch the text layer from 2 to 3 in Deep view to compare Gated DeltaNet with attention in 2D or 3D.
   - **Layer-specific attention**: Try OLMo 3 7B Instruct for sliding and full attention, or SmolLM3 3B for RoPE and NoPE. Switch from layer 2 to layer 3 to see the difference in both 2D and 3D.
   - **Pure Vision Encoders**: ViT, CLIP-Vision, SigLIP / SigLIP2 (no CLS + MAP head), and DINOv2 (with registers and LayerScale) enforcing bidirectional (non-causal) self-attention.
   - **Vision-Language Models (VLMs)**: Qwen2-VL / Qwen2.5-VL (Conv3d patchify, 2D RoPE, windowed + full attention, 2x2 spatial merger, 3D M-RoPE), LLaVA / LLaVA-OneVision, PaliGemma, Gemma 3 (AvgPool2d + prefix-bidirectional image attention), Llama-3.2-Vision / Mllama (local + global vision towers + gated cross-attention), Pixtral / Mistral3, and InternVL (`llm_config` + pixel-unshuffle).

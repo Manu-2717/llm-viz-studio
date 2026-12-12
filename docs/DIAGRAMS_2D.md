@@ -25,6 +25,8 @@ This document explains how **LLMViz Studio** constructs and renders interactive 
 - **Preset 3 (`Deep`):** Adds atomic math steps inside insets (`Scaled Dot-Product`, `Causal/Sliding/Bidirectional/Prefix Mask + Softmax`, `Value Aggregation`, `SiLU/GELU`, `Elementwise Product`, `MLA` 11-node graph).
 - **Focus Mode (`focusedNodeId`):** Isolates any expandable module cleanly centered with breadcrumb return bar and synced layer dropdowns.
 
+On Qwen 4 Text 1, token IDs address the n-gram table. The table feeds gated injection alongside the incoming residual stream. The first skip connection starts after injection.
+
 On Qwen 4 and 3.5, a linear layer expands into fused QKV, causal convolution, a recurrent update, gated normalization and output projection. The attention heatmap is omitted for recurrent layers and for Qwen 4 sparse selection, which depends on the input.
 
 The selected decoder layer controls the RoPE pill, rotary operation and sliding-window callout. Compare layers 2 and 3 in SmolLM3 to see the rotation disappear, or in OLMo 3 to see the switch to full causal attention. Model-wide static diagrams label mixed rotation schedules as RoPE / NoPE.

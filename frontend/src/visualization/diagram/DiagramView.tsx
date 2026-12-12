@@ -10,7 +10,7 @@ import {
   triggerDownload,
 } from '../../shared/api/api'
 import { fmtParams, fmtNum, type ArchSpec } from '../../shared/model-metadata/types'
-import { deltaAt, usesRope, isLayerMoe, verifySpecAgainstTensors } from '../../engine/spec'
+import { tableAt, deltaAt, usesRope, isLayerMoe, verifySpecAgainstTensors } from '../../engine/spec'
 import { annotate } from '../../graph/mapping'
 import type { MetadataCoverage, TensorInfo } from '../../graph/types'
 import { buildSemanticTree } from '../../engine/semantic/tree'
@@ -1117,7 +1117,11 @@ export default function DiagramView({ model }: { model: string }) {
     if (spec.delta) {
       rows.push(['Layer schedule', spec.hybrid_note ?? 'Hybrid'])
       if (spec.delta.streams) rows.push(['Residual streams', String(spec.delta.streams), 'Grouped in the diagram'])
-      if (spec.delta.pleLayers.length) rows.push(['N-gram embedding layers', spec.delta.pleLayers.join(', ')])
+      for (const t of spec.delta.tables) {
+        rows.push([`N-gram table · Text ${t.layer}`, `${fmtNum(t.rows)} × ${t.width}`, 'Padded rows derived from the configured prime hash buckets.'])
+        rows.push(['Table parameters', `${(t.rows * t.width / 1e9).toFixed(3)}B · ${t.shards} shards`, 'Counted separately from the core estimate.'])
+        rows.push(['N-gram lookup', `2–${t.order} grams · ${t.headsPerOrder} heads each`])
+      }
       if (delta) rows.push(['Convolution kernel', String(delta.kernel)], ['State per head', `${delta.keyDim} × ${delta.valueDim}`])
       else if (spec.delta.indexBudget) rows.push(['Index budget', fmtNum(spec.delta.indexBudget)])
       rows.push(['Estimate scope', 'Core model', 'Excludes auxiliary prediction, n-gram tables, indexer and hyper-connection overhead.'])
@@ -1280,6 +1284,7 @@ export default function DiagramView({ model }: { model: string }) {
                   const tags: string[] = []
                   if (spec.fusion?.cross_attention_layers?.includes(i)) tags.push('Cross-Attn')
                   const lt = spec.layer_types?.[i]
+                  if (tableAt(spec, i)) tags.push('N-gram table')
                   if (deltaAt(spec, i)) tags.push('DeltaNet')
                   else if (spec.delta?.indexBudget && lt === 'full_attention') tags.push('Indexed GQA')
                   else if (spec.rope_layers) tags.push(usesRope(spec, i) ? 'RoPE' : 'NoPE')

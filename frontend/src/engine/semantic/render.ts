@@ -150,10 +150,11 @@ export function renderSemanticDiagram(
   if (layout.repeatedBlockContainer) {
     const rbc = layout.repeatedBlockContainer
     g.rect(rbc.x, rbc.y, rbc.w, rbc.h, 34, 'blockc')
-    const lbl = rbc.label || `${rbc.numLayers} × Decoder blocks`
+    // A selected hybrid layer can contain a unique operation such as the Qwen 4 table.
+    const lbl = spec.delta ? `Text layer ${state.selectedLayer} · ${rbc.numLayers} layers total` : rbc.label || `${rbc.numLayers} × Decoder blocks`
     const lblSize = fitFontSize(lbl, rbc.w - 36, 16, true)
     g.text(rbc.x + 18, rbc.y + 30, lbl, lblSize, 'accent', 'start', 700)
-    if (rbc.numLayers > 1) {
+    if (rbc.numLayers > 1 && !spec.delta) {
       const braceBot = rbc.y + rbc.h - 18
       const braceTop = Math.max(rbc.y + 48, braceBot - 104)
       g.curlyBrace(rbc.x - 18, braceTop, braceBot, 14)

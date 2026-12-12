@@ -1,4 +1,4 @@
-import { deltaAt, usesRope } from '../engine/spec'
+import { completeTable, tableAt, deltaAt, usesRope } from '../engine/spec'
 import type {
   ArchGraph,
   GraphNode,
@@ -186,12 +186,14 @@ export function buildHierarchy(
     const isLayerMoE = spec.moe
       ? isLayerMoe(spec, l)
       : effectiveIsMoe && l >= firstMoeLayer
-    const lAttn = idx.find(l, 'attention', 'text')
+    const table = tableAt(spec, l)
+    const ple = idx.find(l, 'ple', 'text')
+    const lAttn = idx.find(l, deltaAt(spec, l) ? 'linear_attn' : 'attention', 'text')
     const lCross = idx.find(l, 'cross_attention', 'text')
     const lMlp = idx.find(l, 'mlp', 'text')
     const lMoe = idx.find(l, 'moe', 'text')
     const lNorm = idx.find(l, 'norm', 'text')
-    const layerTotal = sumParams([...lAttn, ...lCross, ...lMlp, ...lMoe, ...lNorm])
+    const layerTotal = sumParams([...lAttn, ...lCross, ...lMlp, ...lMoe, ...lNorm, ...ple])
     const mlpLabel = isLayerMoE
       ? 'MoE Router & Experts'
       : spec.is_gated_mlp === false
@@ -208,6 +210,10 @@ export function buildHierarchy(
       nodeId: `layer_${l}`,
       params: layerTotal,
       children: [
+        ...(table ? [{
+          id: `tree_layer_${l}_ple`, label: 'N-gram table and injection', kind: 'embedding' as const,
+          level: 2 as const, component: 'text' as const, layer: l, nodeId: `l${l}_ngram_table`, params: sumParams(ple),
+        }] : []),
         {
           id: `tree_layer_${l}_norm1`,
           label: spec.norm_mode === 'post' ? 'Post-Attention Norm' : 'Pre-Attention Norm',
@@ -220,7 +226,7 @@ export function buildHierarchy(
         },
         {
           id: `tree_layer_${l}_attn`,
-          label: `${spec.attention?.kind || 'Self'}-Attention`,
+          label: deltaAt(spec, l) ? 'Gated DeltaNet' : `${spec.attention?.kind || 'Self'}-Attention`,
           kind: 'attention_block',
           level: 2,
           component: 'text',
@@ -756,6 +762,28 @@ export function buildGraph(
   const isSandwich = spec.norm_mode === 'sandwich'
   const isPostNorm = spec.norm_mode === 'post'
 
+  function addTable(layer: number) {
+    const input = `l${layer}_in`
+    const table = tableAt(spec, layer)
+    if (!table) return input
+    const ts = idx.find(layer, 'ple', 'text')
+    const weights = ts.filter(t => t.name.includes('.ngram_embedding.') && t.name.endsWith('.weight'))
+    const lookup = `l${layer}_ngram_table`
+    const update = `l${layer}_ple_update`
+    addNode(lookup, 'N-gram table', 'embedding', {
+      component: 'text', layer, ts: weights, est_params: table.rows * table.width,
+      shape_str: `[${table.rows}, ${table.width}]`, ev: 'Hashed token history',
+      conf: completeTable(table, weights) ? 'verified' : weights.length ? 'partial' : 'config',
+    })
+    addNode(update, 'Gated n-gram injection', 'residual', {
+      component: 'text', layer, ts: ts.filter(t => !t.name.includes('.ple_embedding.')), conf: 'config',
+      ev: `Gated values + causal convolution, kernel ${table.kernel}, dilation ${table.order}`,
+    })
+    addEdge(lookup, update, 'data', 'Gather rows', 'config')
+    addEdge(input, update, 'residual', 'Stream queries and residual', 'config')
+    return update
+  }
+
   // =========================================================================
   // LEVEL 0: WHOLE MODEL MACRO DATAFLOW
   // =========================================================================
@@ -956,6 +984,7 @@ export function buildGraph(
     const isCrossOnlyLayer = Boolean(
       spec.fusion?.strategy === 'cross_attention' && spec.fusion.cross_attention_layers.includes(L)
     )
+    const input = addTable(L)
     const norm1Ts = idx.find(L, spec.delta?.streams ? 'attn_hyper' : isPostNorm ? 'post_attention_layernorm' : 'input_layernorm', 'text')
     const delta = deltaAt(spec, L)
     const attnTs = idx.find(L, delta ? 'linear_attn' : 'attention', 'text')
@@ -971,7 +1000,7 @@ export function buildGraph(
         out_dim: h,
         shape_str: `[${h}]`,
       })
-      addEdge(`l${L}_in`, `l${L}_norm1`)
+      addEdge(input, `l${L}_norm1`)
       addNode(`l${L}_cross_attn`, 'Gated Cross-Attention (Image ↔ Text)', 'cross_attention', {
         component: 'text',
         layer: L,
@@ -1013,7 +1042,7 @@ export function buildGraph(
         shape_str: `[${h}]`,
         ev: norm1Ts.length > 0 ? norm1Ts[0].name : isPostNorm ? 'model.layers.N.post_attention_layernorm.weight' : 'model.layers.N.input_layernorm.weight',
       })
-      addEdge(`l${L}_in`, `l${L}_norm1`)
+      addEdge(input, `l${L}_norm1`)
       addNode(`l${L}_attn`, delta ? 'Gated DeltaNet' : `${spec.attention?.kind || 'GQA'} Attention Block`, 'attention_block', {
         component: 'text',
         layer: L,
@@ -1049,7 +1078,7 @@ export function buildGraph(
         : 'Elementwise sum: Layer Input + Attention Output',
     })
     addEdge(preRes1Node, `l${L}_res1`, 'data')
-    addEdge(`l${L}_in`, `l${L}_res1`, 'residual', 'skip connection')
+    addEdge(input, `l${L}_res1`, 'residual', 'skip connection')
 
     const ffnInputSource = `l${L}_res1`
 
@@ -1167,6 +1196,7 @@ export function buildGraph(
       shape_str: `[batch, seq, ${h}]`,
     })
 
+    const input = addTable(L)
     const norm1Ts = idx.find(L, spec.delta?.streams ? 'attn_hyper' : isPostNorm ? 'post_attention_layernorm' : 'input_layernorm', 'text')
     addNode(`l${L}_norm1`, `${normLabel} 1${isL3 ? ' Weight' : ''}`, 'norm', {
       component: 'text',
@@ -1180,7 +1210,7 @@ export function buildGraph(
 
     const attnInputId = isPostNorm ? `l${L}_in` : `l${L}_norm1`
     if (!isPostNorm) {
-      addEdge(`l${L}_in`, `l${L}_norm1`)
+      addEdge(input, `l${L}_norm1`)
     }
 
     // Attention Internals (Cross-Attn Only vs MLA vs Fused QKV vs Standard Q/K/V)
@@ -1654,7 +1684,7 @@ export function buildGraph(
       shape_str: `[batch, seq, ${h}]`,
     })
     addEdge(preRes1, `l${L}_res1`, 'data')
-    addEdge(`l${L}_in`, `l${L}_res1`, 'residual', 'skip connection')
+    addEdge(input, `l${L}_res1`, 'residual', 'skip connection')
 
     const ffnInput = `l${L}_res1`
 

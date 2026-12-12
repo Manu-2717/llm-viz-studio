@@ -16,6 +16,8 @@ export type SemanticNodeKind =
   | 'layer_block'
   | 'residual_add_1'
   | 'residual_add_2'
+  | 'ngram_table'
+  | 'ple_update'
   | 'norm_1'
   | 'post_attn_norm'
   | 'norm_2'

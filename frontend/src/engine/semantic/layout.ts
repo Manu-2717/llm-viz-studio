@@ -606,6 +606,9 @@ function layoutBlockStack(opts: {
     if (norm1) orderedTopToBottom.push(norm1)
   }
 
+  const table = byKind('ngram_table')
+  const update = byKind('ple_update')
+  if (table && update) orderedTopToBottom.push(update, table)
   let y = blkTop + 34
   const layoutedChildren: LayoutedNode[] = []
   let attnLayouted: LayoutedNode | undefined
@@ -624,7 +627,10 @@ function layoutBlockStack(opts: {
     const h = isRes ? 30 : isAttn ? (blkW < 420 ? 86 : 96) : isLs ? 34 : 46
 
     const expanded = isNodeExpanded(node.id, node.kind, preset, expandedIds, collapsedIds, activeStage)
-    const ln = makeLayouted(node, cx, y, w, h, expanded, isAttn || isFfn ? [] : undefined)
+    // Keep the hashed lookup beside the main stream. Both feed the gated injection.
+    const ln = node.kind === 'ngram_table'
+      ? makeLayouted(node, cx - 112, y, 184, h, false)
+      : makeLayouted(node, cx, y, w, h, expanded, isAttn || isFfn ? [] : undefined)
     layoutedChildren.push(ln)
     allNodes.set(ln.id, ln)
 
@@ -648,7 +654,7 @@ function layoutBlockStack(opts: {
       toId: to.id,
       fromX: from.cx,
       fromY: from.topY,
-      toX: to.cx,
+      toX: from.kind === 'ngram_table' ? to.cx - 82 : to.cx,
       toY: to.bottomY + (to.kind.startsWith('residual_add') ? 2 : 3),
     })
   }
@@ -659,7 +665,7 @@ function layoutBlockStack(opts: {
   if (lastNode && res1Layouted) {
     residualRails.push({
       startCx: cx,
-      startY: lastNode.bottomY + 14,
+      startY: (update ? allNodes.get(update.id)!.topY - 13 : lastNode.bottomY + 14),
       railX,
       endY: res1Layouted.topY + 15,
       endCx: cx + 17,
@@ -1066,7 +1072,7 @@ function computeVlmLayout(root: SemanticNode, spec: ArchSpec, state: WorkspaceSt
     spineEdges.push({ fromId: llmTopNode.id, toId: finLn.id, fromX: llmCx, fromY: llmTopNode.topY - 12, toX: llmCx, toY: finLn.bottomY + 3 })
   }
 
-  const llmBotNode = llmStack.layoutedChildren[llmStack.layoutedChildren.length - 1]
+  const llmBotNode = llmStack.layoutedChildren.find(n => n.kind === 'ple_update') ?? llmStack.layoutedChildren[llmStack.layoutedChildren.length - 1]
   y = llmStack.blkBot + 42
 
   // 2. Lower Vision + Text Towers
@@ -1710,7 +1716,7 @@ export function computeDiagramLayout(
     ...blockStack.spineEdges,
   ]
   const topBlockNode = blockStack.layoutedChildren[0]
-  const botBlockNode = blockStack.layoutedChildren[blockStack.layoutedChildren.length - 1]
+  const botBlockNode = blockStack.layoutedChildren.find(n => n.kind === 'ple_update') ?? blockStack.layoutedChildren[blockStack.layoutedChildren.length - 1]
   if (topBlockNode) {
     spineEdges.push({ fromId: topBlockNode.id, toId: layoutedFinNorm.id, fromX: cx, fromY: topBlockNode.topY - 12, toX: cx, toY: layoutedFinNorm.bottomY + 3 })
   }

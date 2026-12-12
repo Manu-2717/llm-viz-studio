@@ -404,7 +404,25 @@ def build_graph(model_id: str, spec, tensors: list, available: bool, note: str |
             N(pre + "softmax", "Softmax attention", "op", level=2, parent=bp, layer=rep, component="text", conf="inferred", ev="standard attention rule")
         if qk_norm and not delta:
             N(pre + "qk_norm", "Q/K norm", "norm", level=2, parent=bp, layer=rep, component="text", ts=qk_norm)
-        E(bp, pre + "norm1", kind="residual", conf="inferred")
+        table = next((t for t in spec.delta.tables if t.layer == rep), None) if spec.delta else None
+        if table:
+            ple = _group(text_tensors, rep, "ple")
+            weights = [t for t in ple if ".ngram_embedding." in t.name and t.name.endswith(".weight")]
+            shard_ids = {t.name.split(".")[-2] for t in weights}
+            complete = (len(weights) == table.shards and table.rows % table.shards == 0
+                        and all(f"shard_{i}" in shard_ids for i in range(table.shards))
+                        and all(t.shape == [table.rows // table.shards, table.width] for t in weights))
+            N(pre + "ngram_table", "N-gram table", "embedding", level=2, parent=bp, layer=rep,
+              ts=weights, est=table.rows * table.width, ev=f"{table.rows} rows x {table.width} features",
+              conf="verified" if complete else "partial" if weights else "config")
+            N(pre + "ple_update", "Gated n-gram injection", "residual", level=2, parent=bp, layer=rep,
+              ts=[t for t in ple if ".ple_embedding." not in t.name], conf="config",
+              ev=f"Gated values + causal convolution, kernel {table.kernel}, dilation {table.order}")
+            E(pre + "ngram_table", pre + "ple_update", conf="config")
+            E(bp, pre + "ple_update", kind="residual", conf="config")
+            E(pre + "ple_update", pre + "norm1", conf="config")
+        else:
+            E(bp, pre + "norm1", kind="residual", conf="inferred")
 
         # MLP / MoE
         mlp = _group(text_tensors, rep, "mlp")

@@ -1,5 +1,5 @@
 import { deltaSteps } from './delta'
-import { deltaAt, deltaParams, usesRope } from '../spec'
+import { completeTable, tableAt, deltaAt, deltaParams, usesRope } from '../spec'
 import type { ArchSpec, FusionSpec, ProjectorSpec, VisionSpec, ParamSource } from '../spec'
 import { isLayerMoe } from '../spec'
 import type { ModelComponent, TensorInfo, TensorRef } from '../../graph/types'
@@ -1476,6 +1476,26 @@ function buildTextDecoderNodes(
       }
     }
     blockChildren.push(norm1, attnNode, res1Node, norm2, ffnNode, res2Node)
+  }
+
+  const table = tableAt(spec, L)
+  if (table) {
+    const ts = findAny(idx, L, 'ple', 'text')
+    const weights = ts.filter(t => t.name.includes('.ngram_embedding.') && t.name.endsWith('.weight'))
+    const update = ts.filter(t => !t.name.includes('.ple_embedding.'))
+    const common = { component: 'text' as const, layerIndex: L, is_expandable: false, default_detail_level: 1 as const }
+    blockChildren.unshift({
+      ...common, id: `layer_${L}_ngram_table`, kind: 'ngram_table', label: `N-gram table · L${L}`,
+      sublabel: `${table.rows.toLocaleString('en-US')} × ${table.width}`,
+      shape_str: `[${table.rows}, ${table.width}]`, evidence: weights[0]?.name ?? 'ple_layer_ids',
+      description: `Hash token IDs for orders 2 through ${table.order} with ${table.headsPerOrder} heads per order. Concatenate the retrieved rows.`,
+      tensors: weights.map(tref), ...resolveParamInfo(completeTable(table, weights) ? weights : [], table.rows * table.width),
+    }, {
+      ...common, id: `layer_${L}_ple_update`, kind: 'ple_update', label: 'Gated n-gram injection',
+      sublabel: `Conv1d kernel ${table.kernel} · dilation ${table.order}`,
+      description: 'Gate projected values with normalized stream queries and keys. Add the gated values and their causal convolution to the residual streams.',
+      tensors: update.map(tref), ...resolveParamInfo(update, null),
+    })
   }
 
   const layerBlockNode: SemanticNode = {

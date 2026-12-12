@@ -287,6 +287,60 @@ function dtypeFromConfig(cfg: Record<string, any>): { bytes: number; dtype: stri
   return { bytes: 2, dtype: null, assumed: true }
 }
 
+export interface NgramTable {
+  layer: number
+  order: number
+  headsPerOrder: number
+  rows: number
+  width: number
+  shards: number
+  kernel: number
+}
+
+// Qwen4MoeTextNGramEmbedding assigns successive prime bucket counts across all
+// heads and layers. Pad once per table. Bound work for untrusted config files.
+function parseTables(cfg: Record<string, any>): NgramTable[] {
+  const { ple_layer_ids: ids, ngram_size: order, heads_per_ngram: headsPerOrder,
+    ngram_vocab_size_base: base, make_ngram_vocab_size_divisible_by: pad,
+    ple_embed_dim: dim, split_ngram_parts: shards = 1, ple_conv_kernel_size: kernel } = cfg
+  if (!Array.isArray(ids) || !ids.length || ids.length > 256 ||
+      !ids.every(id => Number.isInteger(id) && id > 0 && id <= cfg.num_hidden_layers) ||
+      ![order, headsPerOrder, base, pad, dim, shards, kernel].every(n => Number.isInteger(n) && n > 0 && n <= 2 ** 31)) return []
+  const heads = (order - 1) * headsPerOrder
+  if (!heads || heads * ids.length > 1024 || dim % heads) return []
+  function prime(n: number) {
+    if (n < 2 || n % 2 === 0) return n === 2
+    for (let i = 3; i * i <= n; i += 2) if (n % i === 0) return false
+    return true
+  }
+  let bucket = base - 1
+  return ids.map(id => {
+    let total = 0
+    for (let i = 0; i < heads; i++) {
+      do { bucket++ } while (!prime(bucket))
+      total += bucket
+    }
+    return { layer: id - 1, order, headsPerOrder, rows: Math.ceil(total / pad) * pad,
+      width: dim / heads, shards, kernel }
+  })
+}
+
+export function completeTable(table: NgramTable, weights: TensorInfo[]) {
+  if (weights.length !== table.shards) return false
+  const ids = new Set<number>()
+  for (const t of weights) {
+    const match = /shard_(\d+)\.weight$/.exec(t.name)
+    if (!match || Number(match[1]) >= table.shards || !t.is_verified_shape || t.shape?.length !== 2 ||
+        t.shape[0] !== table.rows / table.shards || t.shape[1] !== table.width) return false
+    ids.add(Number(match[1]))
+  }
+  return ids.size === table.shards
+}
+
+export function tableAt(spec: ArchSpec, layer: number) {
+  return spec.delta?.tables.find(t => t.layer === layer)
+}
+
 export interface DeltaSpec {
   keyHeads: number
   valueHeads: number
@@ -295,7 +349,7 @@ export interface DeltaSpec {
   kernel: number
   streams: number | null
   indexBudget: number | null
-  pleLayers: number[]
+  tables: NgramTable[]
 }
 
 function parseDelta(cfg: Record<string, any>, modelType: string): DeltaSpec | null {
@@ -304,7 +358,7 @@ function parseDelta(cfg: Record<string, any>, modelType: string): DeltaSpec | nu
     linear_key_head_dim: keyDim, linear_value_head_dim: valueDim, linear_conv_kernel_dim: kernel } = cfg
   if (![keyHeads, valueHeads, keyDim, valueDim, kernel].every(x => Number.isInteger(x) && x > 0)) return null
   return { keyHeads, valueHeads, keyDim, valueDim, kernel, streams: cfg.hc_count ?? null,
-    indexBudget: cfg.indexer_budget ?? null, pleLayers: Array.isArray(cfg.ple_layer_ids) ? cfg.ple_layer_ids : [] }
+    indexBudget: cfg.indexer_budget ?? null, tables: parseTables(cfg) }
 }
 
 export function deltaAt(spec: ArchSpec, layer: number): DeltaSpec | null {

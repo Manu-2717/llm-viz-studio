@@ -4,6 +4,7 @@ import { resolveFfn, resolveMixer, resolveTopology } from './plugins'
 import { makeLayerCtx } from './parts/context'
 import { buildLayerHeader, buildNormPart } from './parts/norm'
 import { buildMixerOutput } from './parts/residual'
+import { buildTable } from './parts/ngram'
 import './builtins'
 
 /**
@@ -23,10 +24,11 @@ export function buildDetailedLayer(
   const ffn = resolveFfn(cfg)
   const topology = resolveTopology(cfg)
   buildLayerHeader(ctx, mixer.label(cfg), ffn.label(cfg))
-  const norm1 = buildNormPart(ctx, 1, residIn, top - 3.2)
+  const input = cfg.table ? buildTable(ctx, cfg.table, residIn, top - 3.2) : { block: residIn, bottom: top - 3.2 }
+  const norm1 = buildNormPart(ctx, 1, input.block, input.bottom)
   const mix = mixer.build(ctx, norm1.ln, norm1.y)
   const { attnOut, y } = buildMixerOutput(ctx, mix.outputs, mix.bottom)
-  return topology.build({ ctx, residIn, norm1, mixOut: attnOut, mixY: y, ffn })
+  return topology.build({ ctx, residIn: input.block, norm1, mixOut: attnOut, mixY: y, ffn })
 }
 
 export function buildCondensedLayer(
@@ -44,7 +46,7 @@ export function buildCondensedLayer(
   const fH = featLen(H)
   const fI = featLen(cfg.moe ? cfg.moe.I : cfg.I)
   const attnR = -WT / 2 - GAP_X
-  const attnMeta = cfg.delta ? 'Gated DeltaNet' : cfg.indexBudget ? 'Indexed GQA' : cfg.slidingWindow
+  const attnMeta = cfg.table ? 'N-gram table + ' + (cfg.delta ? 'DeltaNet' : 'attention') : cfg.delta ? 'Gated DeltaNet' : cfg.indexBudget ? 'Indexed GQA' : cfg.slidingWindow
     ? `Sliding W=${fmtNum(cfg.slidingWindow)}`
     : cfg.layerType === 'full_attention'
       ? 'Full Attn'
@@ -120,6 +122,7 @@ export function buildCondensedLayer(
   b.stream(`${p}s`, residIn.y - residIn.dy / 2, top, WT * 0.38, [])
   if (isSelectedOverview) {
     const keys = cfg.delta ? ['norm_1', 'attention', 'delta_qkv', 'delta_conv', 'delta_state', 'delta_gate', 'o_proj'] : ['norm_1', 'attention', 'qkv_proj', 'qk_norm', ...(cfg.rope === 'none' ? [] : ['rope']), 'attn_scores_softmax', 'attn_context', 'o_proj', 'post_attn_norm']
+    if (cfg.table) keys.push('ngram_table', 'ple_update')
     for (const k of keys) b.flow(sk(k), 'map', [{ dst: res.id, a: residIn.id }], [attn.id])
     const mk2 = ['norm_2', 'ffn_or_moe', 'moe_router', 'moe_experts', 'ffn_gate_up', 'ffn_fc1', 'ffn_activation', 'ffn_down', 'ffn_fc2', 'post_ffn_norm']
     for (const k of mk2) b.flow(sk(k), 'map', [{ dst: res.id, a: residIn.id }], [mlp.id])
@@ -184,12 +187,16 @@ export function buildLayerStack(
   ].filter(Boolean).join(' · ')
   const before = condensedIds.filter(id => (b.blockById.get(id)?.layer ?? 0) < selected)
   const after = condensedIds.filter(id => (b.blockById.get(id)?.layer ?? 0) > selected)
-  if (before.length) b.section(`${st.stream}_stack_before`, `${word}s 0-${selected - 1}`, 'Before selected layer', before)
+  if (before.length) b.section(`${st.stream}_stack_before`, selected === 1 ? `${word} 0` : `${word}s 0-${selected - 1}`, 'Before selected layer', before)
   // Sequential layers have a natural camera boundary at the first residual add.
+  const tableEnd = opened.indexOf(`${cfg.prefix}L${selected}_ple_update`) + 1
+  if (tableEnd && cfg.table) {
+    b.section('text_ngram', `Layer ${selected} · N-gram table`, `${fmtNum(cfg.table.rows)} × ${cfg.table.width} · ${cfg.table.shards} shards`, opened.slice(0, tableEnd), '#7652ba')
+  }
   const split = opened.indexOf(`${cfg.prefix}L${selected}_res1`) + 1
   if (split > 0 && split < opened.length) {
     const mixer = cfg.delta ? 'Gated DeltaNet' : cfg.indexBudget ? 'Indexed GQA' : cfg.hasAttention ? 'Attention' : 'Mixer'
-    b.section(`${st.stream}_opened`, `${word} ${selected} · ${mixer}`, summary, opened.slice(0, split), '#0369a1')
+    b.section(`${st.stream}_opened`, `${word} ${selected} · ${mixer}`, summary, opened.slice(tableEnd, split), '#0369a1')
     const ffn = cfg.moe ? `Top-${cfg.moe.k} of ${cfg.moe.E} experts` : `${fmtNum(cfg.H)} → ${fmtNum(cfg.I)} → ${fmtNum(cfg.H)}`
     b.section(`${st.stream}_ffn`, `${word} ${selected} · ${cfg.moe ? 'MoE' : 'MLP'}`, ffn, opened.slice(split), '#17714f')
   } else {

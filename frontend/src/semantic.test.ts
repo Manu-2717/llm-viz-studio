@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import qwen4 from '../../backend/tests/fixtures/qwen4_35b_a3b.json'
 import { parseConfig } from './engine/spec'
 import { buildSemanticTree } from './engine/semantic/tree'
 import { computeDiagramLayout } from './engine/semantic/layout'
@@ -905,4 +906,16 @@ describe('Multimodal VLMs (Gemma 3, Qwen2.5-VL, Llama-3.2-Vision) across Presets
     expect(vlmSvg).toContain('<circle cx=')
     expect(vlmSvg).not.toContain('Self-\n')
   })
+})
+
+it('keeps token lookup separate from the incoming Qwen 4 residual stream', () => {
+  const spec = parseConfig(qwen4, 'Qwen/Qwen4-35B-A3B')
+  const shard = makeRawTensor('model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.weight', [1250028, 128])
+  const tree = buildSemanticTree(spec, [shard], 1)
+  const layout = computeDiagramLayout(tree, spec, baseState({ preset: 3, selectedLayer: 1 }))
+  expect(layout.allNodes.get('layer_1_ngram_table')).toMatchObject({
+    estimated_params: 20480458752, verified_params: null, tensors: [{ name: shard.name }],
+  })
+  const inputs = layout.spineEdges?.filter(e => e.toId === 'layer_1_ple_update').map(e => e.fromId)
+  expect(inputs).toEqual(expect.arrayContaining(['layer_1_ngram_table', 'mm_fusion']))
 })

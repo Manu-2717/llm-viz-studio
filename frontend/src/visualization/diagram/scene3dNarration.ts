@@ -53,6 +53,11 @@ export function narrateStage(stage: FlowStage, ctx: NarrationCtx): StageNarratio
   const layerChapter = `Layer ${ctx.layer} of ${L}`
   const vLayerChapter = `Vision layer ${ctx.visionLayer} of ${v?.num_layers ?? '?'}`
 
+  if (stage.id === 'ngram_table' || stage.id === 'ple_update') {
+    return { chapter: layerChapter, headline: stage.title, body: [stage.subtitle, stage.id === 'ngram_table'
+      ? 'Each order hashes recent token IDs into separate prime-sized buckets. The retrieved rows are concatenated. Shards partition one logical table.'
+      : 'Each normalized residual stream scores a projected key. A signed square root and sigmoid turn that score into a gate for the shared value. A dilated convolution adds local context before the stream mixer.'], legend: [] }
+  }
   if (spec.delta?.streams && ['norm_1', 'norm_2'].includes(stage.id)) {
     return { chapter: layerChapter, headline: stage.title, body: [
       `This branch mixes ${spec.delta.streams} residual streams. Its output is gated back into the streams. The diagram groups them into one path.`,

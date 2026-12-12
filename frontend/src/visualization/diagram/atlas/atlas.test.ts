@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { parseConfig, type ArchSpec } from '../../../engine/spec'
+import { buildGraph } from '../../../graph/topology'
 import { buildSemanticTree } from '../../../engine/semantic/tree'
 import {
   buildFlowTimeline,
@@ -137,6 +138,26 @@ describe('3D tensor spacing', () => {
 })
 
 describe('architecture accuracy', () => {
+  it('places the Qwen 4 n-gram table at checkpoint layer 1 before the stream mixer', () => {
+    const s = spec('Qwen/Qwen4-35B-A3B')
+    expect(s.delta?.tables).toEqual([{ layer: 1, order: 3, headsPerOrder: 8, rows: 160003584, width: 128, shards: 128, kernel: 4 }])
+    const { atlas, timeline } = build(s, 3, 1)
+    expect(atlas.blockById.get('tL1_ngram_table')).toMatchObject({ cx: 128, cy: 1250028, cz: 128 })
+    expect(atlas.blockById.get('tL1_ngram_rows')?.cy).toBe(2048)
+    expect(atlas.blockById.get('tL1_ple_update')?.cz).toBe(4)
+    const ids = timeline.map(stage => stage.id)
+    expect(ids.slice(ids.indexOf('ngram_table'), ids.indexOf('norm_1') + 1)).toEqual(['ngram_table', 'ple_update', 'norm_1'])
+    expect(atlas.flows.get('norm_1')?.pairs[0].a).toBe('tL1_ple_update')
+    for (const layer of [0, 2]) expect(build(s, 3, layer).timeline.some(x => x.id === 'ngram_table')).toBe(false)
+    expect(spec('Qwen/Qwen3.5-0.8B').delta?.tables).toEqual([])
+    for (const level of [1, 2, 3] as const) {
+      const graph = buildGraph('qwen4', s, [], false, null, 1, level)
+      expect(graph.nodes.find(n => n.id === 'l1_ngram_table')?.estimated_params).toBe(20480458752)
+      expect(graph.edges.filter(edge => edge.dst === 'l1_norm1').map(edge => edge.src)).toEqual(['l1_ple_update'])
+    }
+  })
+
+
   for (const [model, heads, kv] of [['Qwen/Qwen4-35B-A3B', 32, 20480], ['Qwen/Qwen3.5-0.8B', 16, 12288]] as const) {
     it(`${model} switches between recurrent state and M-RoPE attention`, () => {
       const s = spec(model)

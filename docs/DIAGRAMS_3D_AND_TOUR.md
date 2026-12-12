@@ -6,6 +6,8 @@ This document explains how the interactive 3D tensor workspace (`Scene3DCanvas`)
 
 ## 1. Modular 3D Tensor Atlas (`frontend/src/visualization/diagram/atlas/`)
 
+On Qwen 4 select Text 1, then N-gram table. The weight block axes show row width, rows per shard and shard count. Gather concatenates 16 vectors into 2,048 features. The gated update adds the projected value and its dilated causal convolution to the four streams before DeltaNet. The tour illustrates the data flow without calculating actual token hashes.
+
 Choose Qwen 4 and jump to Gated DeltaNet on text layer 2. The state block has one key-by-value matrix per value head. Switch to layer 3 and jump to Indexed GQA to see the query gate and grouped keys and values. The causal mask shows eligible positions. The configured budget limits retrieved tokens, and the actual selection depends on inference.
 
 Rather than hardcoding model branches inside the WebGL loop, the 3D builder uses 7 composable plugin registries (`plugins.ts`, `animators.ts`), with **built-ins registered lowest-priority first** (`builtins.ts`) so newest-registered matching plugins win:

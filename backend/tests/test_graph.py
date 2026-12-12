@@ -120,3 +120,17 @@ def test_qwen4_auxiliary_modules():
     ):
         assert map_tensor("model.language_model.layers.2." + key)[:2] == (2, module)
     assert map_tensor("mtp.layers.0.self_attn.q_proj.weight")[:2] == (None, "mtp")
+
+
+def test_qwen4_ngram_checkpoint_layout():
+    spec = parse_config(json.loads((FIX / "qwen4_35b_a3b.json").read_text()))
+    table, = spec.delta.tables
+    assert (table.layer, table.order, table.headsPerOrder) == (1, 3, 8)
+    assert (table.rows, table.width, table.shards, table.kernel) == (160003584, 128, 128, 4)
+    name = "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.weight"
+    shard = TensorInfo(name, [1250028, 128], "BF16", 1250028 * 128, 0, "model.safetensors")
+    graph = build_graph("qwen4", spec, [shard], True, None, rep_layer=1)
+    node = next(n for n in graph.nodes if n.id.endswith(":ngram_table"))
+    assert node.confidence == "partial" and node.estimated_params == 20480458752
+    assert any(e.src.endswith(":ple_update") and e.dst.endswith(":norm1") for e in graph.edges)
+    assert not parse_config(json.loads((FIX / "qwen35_08b.json").read_text())).delta.tables

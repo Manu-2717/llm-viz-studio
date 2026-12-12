@@ -1,4 +1,4 @@
-import { deltaAt, usesRope, type DeltaSpec } from '../../../engine/spec'
+import { tableAt, type NgramTable, deltaAt, usesRope, type DeltaSpec } from '../../../engine/spec'
 import { isLayerMoe, type ArchSpec } from '../../../engine/spec'
 import type { FlowMoeRouting } from '../../../engine/semantic/flowSimulation'
 import { MASK, type AtlasOptions } from './core'
@@ -27,6 +27,7 @@ export interface LayerCfg {
   maskParam: number
   qkNorm: boolean
   rope: 'rope' | 'rope_2d' | 'mrope' | 'none'
+  table?: NgramTable
   delta?: DeltaSpec | null
   streams?: number | null
   gatedQuery?: boolean
@@ -94,6 +95,7 @@ export function textLayerCfg(spec: ArchSpec, T: number, layer: number, opts: Atl
   const delta = deltaAt(spec, layer)
   const base: LayerCfg = {
     delta,
+    table: tableAt(spec, layer),
     streams: spec.delta?.streams,
     gatedQuery: Boolean(spec.delta && !delta),
     indexBudget: delta ? null : spec.delta?.indexBudget,

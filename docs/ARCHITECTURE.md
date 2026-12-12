@@ -74,6 +74,8 @@ User Input (HF URL or org/repo)
 
 ### Layer schedules
 
+The [Qwen 4 config](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/main/config.json) uses one-based per-layer embedding IDs. The [reference decoder](https://github.com/huggingface/transformers/blob/main/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py) subtracts one for checkpoint placement. The 35B-A3B table on text layer 1 has eight bigram and eight trigram heads. Sum successive prime bucket counts starting at 10,000,000 and round the table up to a multiple of 512. The resulting 160,003,584 rows of width 128 contain 20,480,458,752 parameters. Each of the 128 weight shards has 1,250,028 rows. The FP8 scale is separate. The inspector reports this configuration-derived count separately from the core estimate.
+
 Qwen 4 and 3.5 use the explicit `text_config.layer_types` schedule. Both engines count Gated DeltaNet projections, convolution, decay and normalization separately from gated attention. The KV bytes per token cover the attention layers only. Fixed recurrent state and indexer storage are excluded. Qwen 4 core estimates exclude the auxiliary n-gram embeddings, multi-token prediction tower, hyper-connection mixers and sparse indexer. The checkpoint inventory can therefore be larger.
 
 For SmolLM3, `rope_layers[i]` records whether layer i rotates Q and K. The Hugging Face field `no_rope_layers` uses 1 for rotation and 0 for skipping it. A complete explicit array takes precedence. When absent, a positive `no_rope_layer_interval` skips each nth layer starting at index n − 1. This schedule is independent of the attention mask.

@@ -538,6 +538,7 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
     onStartTour,
   } = props
 
+  const navRef = useRef<HTMLElement | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const captionElRef = useRef<HTMLDivElement | null>(null)
   const readoutElRef = useRef<HTMLDivElement | null>(null)
@@ -1305,7 +1306,17 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
       if (block) box.union(blockBox(block, tmp))
     }
     eng.userOverrideUntil = 0
-    eng.goal = box.isEmpty() ? frameGoal(eng, atlas.bounds, 1.04) : frameGoal(eng, box, 1.1, CAM_DIR_HEADS)
+    if (box.isEmpty()) {
+      eng.goal = frameGoal(eng, atlas.bounds, 1.04)
+      return
+    }
+    // Reserve the vertical shortcut menu when framing a wide section.
+    const nav = navRef.current
+    const inset = nav && getComputedStyle(nav).display !== 'flex' ? nav.clientWidth + 24 : 0
+    const goal = frameGoal(eng, box, 1.1 * eng.width / Math.max(eng.width * 0.6, eng.width - inset), CAM_DIR_HEADS)
+    const unitsPerPixel = 2 * goal.dist * Math.tan(THREE.MathUtils.degToRad(eng.camera.fov) / 2) / eng.height
+    goal.target.addScaledVector(new THREE.Vector3().crossVectors(goal.dir, new THREE.Vector3(0, 1, 0)).normalize(), inset * unitsPerPixel / 2)
+    eng.goal = goal
   }
 
   const prevFilter = useRef(stageFilter)
@@ -1542,7 +1553,7 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
               Watch Live Explanation
             </button>
           )}
-          <nav className="atlas-nav" aria-label="3D camera shortcuts">
+          <nav ref={navRef} className="atlas-nav" aria-label="3D camera shortcuts">
             <button type="button" onClick={() => frameSection()}>
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
                 <path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4" />
