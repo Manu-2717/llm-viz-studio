@@ -38,7 +38,11 @@ Rather than hardcoding model branches inside the WebGL loop, the 3D builder uses
 
 Each section retains its block IDs. The numbered camera shortcuts fit their combined bounds and **Fit model** restores the complete scene. Sequential layers split at the first residual addition so attention and FFN can be inspected separately. On narrow canvases the shortcuts scroll horizontally along the bottom.
 
-The tensor shader separates the lit top from the darker side faces. Major grid markers soften when zoomed out. The dotted backdrop and section labels render in WebGL for PNG capture. The legend filters roles to the current scene.
+The **Compact**, **Standard** and **Spread** controls change the physical thickness and separation of stacked projections and attention heads. They preserve tensor cells, semantic shapes and flow dependencies. Use **Spread** with the attention shortcut to inspect individual heads.
+
+`studioLighting.ts` caches rounded geometry by physical dimensions and bakes a 1024-pixel directional depth map when the layout, theme or WebGL context changes. The fragment shader samples neighboring depths for soft shadows and uses the camera direction for surface reflections. The translucent backdrop adds a blurred silhouette behind the assembly. It stays outside the picking list. The renderer releases the shadow target alongside the layout resources.
+
+Major grid markers soften when zoomed out. The dotted backdrop and section labels render in WebGL for PNG capture. The legend filters roles to the current scene.
 
 For post-norm layers the mixer and FFN consume the residual stream directly. The `norm_1` and `norm_2` steps rescale the branch outputs. NoPE layers omit the rotary step from both the timeline and the atlas.
 

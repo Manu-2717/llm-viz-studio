@@ -19,6 +19,7 @@ Transform Hugging Face model configurations and SafeTensors checkpoints into acc
 - **Modular 3D Tensor Atlas & WebGL2 GLSL3 Shader Grids**:
   - **Modular Plugin Architecture**: Spec-driven 3D tensor layout and animation system ([`atlas/`](frontend/src/visualization/diagram/atlas/)) built from extensible `ArchPlugin`, `MixerPlugin`, `FfnPlugin`, `TopologyPlugin`, `VisionPlugin`, `ProjectorPlugin`, and `FlowAnimatorPlugin` registries — making new attention variants, vision stems, multimodal projectors, and animation flows straightforward to add.
   - **WebGL2 GLSL3 Tensor Grids**: Custom `THREE.GLSL3` tensor shader renders zoom-adaptive `1` / `16` / `256` cell grid dividers, raised-cell bevels, signed scalar cell dots, causal/sliding-window/windowed/prefix mask hatching, progressive compute fills, and dependency bands.
+  - **3D tensor spacing**: Switch between Compact, Standard and Spread to separate attention heads and parallel projections. Rounded edges, moving highlights and soft shadows help show depth as you orbit.
   - **Section shortcuts**: Jump to embeddings, attention, the feed-forward network or the output head, then choose **Fit model** to return to the complete stack.
   - **Interactive 3D Explore**: Left-drag to orbit, right-drag or Shift+drag to pan, scroll to zoom, hover any tensor cell to trace upstream dependencies, click blocks to inspect specs and SafeTensors shapes, switch VLM towers (`All`, `Vision`, `Projector`, `Text`), or jump to any searched component.
 - **Watch Live Explanation (3D Walkthrough & Synchronized Step Cards)**:

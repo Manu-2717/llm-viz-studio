@@ -179,6 +179,20 @@ export function buildModelAtlas(spec: ArchSpec, opts: AtlasOptions): AtlasLayout
     }
   }
 
+  // Increase physical separation without changing the logical cell axes. Depth is
+  // scaled around z=0, so the front head stays aligned with its incoming arrows.
+  const spread = opts.depth === 'expanded' ? 4.5 : opts.depth === 'compact' ? 1 : 2.4
+  for (const block of b.blocks) {
+    block.z *= spread
+    if (block.render === 'tensor') {
+      const thickness = block.condensed ? Math.min(1.25, spread) : Math.min(2.2, spread)
+      block.dz *= thickness
+    }
+  }
+  for (const text of b.texts) text.z *= spread
+  for (const arrow of b.arrows) arrow.z *= spread
+  for (const stream of b.streams) stream.z *= spread
+
   const bounds = new THREE.Box3()
   for (const blk of b.blocks) {
     bounds.expandByPoint(new THREE.Vector3(blk.x - blk.dx / 2, blk.y - blk.dy / 2, blk.z - blk.dz / 2))

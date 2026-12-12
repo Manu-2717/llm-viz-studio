@@ -1,3 +1,4 @@
+import { studioShader } from './studioLighting'
 import * as THREE from 'three'
 import type { FlowPrediction } from '../../engine/semantic/flowSimulation'
 import { ATLAS_COLORS, STUDIO_BG, type AtlasArrow, type AtlasBlock } from './atlas/core'
@@ -73,10 +74,12 @@ export class ResourceRegistry {
 const VERT = /* glsl */ `
 out vec2 vUv;
 out vec3 vNormal;
+out vec3 vWorld;
 void main() {
   vUv = uv;
   vNormal = normal;
-  gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.0);
+  vWorld = (modelMatrix * vec4(position, 1.0)).xyz;
+  gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
 }
 `
 
@@ -85,6 +88,8 @@ precision highp float;
 in vec2 vUv;
 in vec3 vNormal;
 out vec4 fragColor;
+
+${studioShader}
 
 uniform vec3 uColor;
 uniform vec3 uDark;
@@ -131,20 +136,18 @@ float bandMask(vec4 band, vec2 uv, vec2 cells, vec2 fw) {
 
 void main() {
   vec3 an = abs(vNormal);
-  bool front = an.z > 0.5;
-  bool topFace = an.y > 0.5;
-  vec2 cells = topFace ? uCells.xz : (an.x > 0.5 ? uCells.zy : uCells.xy);
+  // The dominant normal component identifies the original face even on a fillet.
+  bool front = an.z >= max(an.x, an.y);
+  bool topFace = !front && an.y >= an.x;
+  vec2 cells = topFace ? uCells.xz : (front ? uCells.xy : uCells.zy);
   cells = max(cells, vec2(1.0));
   vec2 cc = vUv * cells;
   vec2 fw = max(fwidth(cc), vec2(1e-5));
   float pxMin = 1.0 / max(fw.x, fw.y);
 
-  // A broad key light separates the top, face and spine even below cell resolution.
-  float key = clamp(0.22 + 0.55 * vUv.y + 0.23 * (1.0 - vUv.x), 0.0, 1.0);
-  vec3 col = mix(uDark, uColor, key);
-  if (topFace && vNormal.y > 0.0) col = mix(uColor, vec3(1.0), 0.36);
-  else if (!front) col *= 0.54;
-  else col += 0.085 * pow(key, 4.0);
+  vec3 n = normalize(vNormal);
+  vec3 pigment = mix(uDark, uColor, 0.48 + 0.42 * vUv.y + 0.1 * (1.0 - vUv.x));
+  vec3 col = studioLight(pigment, n);
 
   ivec2 ci = ivec2(floor(cc));
   if (((ci.x + ci.y) & 1) == 0) col *= mix(1.0, 0.95, smoothstep(3.0, 9.0, pxMin));
@@ -235,12 +238,10 @@ void main() {
     col = mix(col, vec3(0.85, 0.25, 0.02), ring * uFocusCell.z);
   }
 
-  // Face border hairline.
+  // Keep the inspection outline separate from highlights on the curved edges.
   vec2 e = min(vUv, 1.0 - vUv) / max(fwidth(vUv), vec2(1e-5));
-  vec3 rimCol = mix(uDark * 0.5, vec3(0.95, 0.42, 0.04), uHighlight);
-  float bevel = 1.0 - smoothstep(0.0, 1.6, min(e.x, e.y));
-  float lit = step(0.5, vUv.y) * step(e.y, e.x);
-  col = mix(col, mix(rimCol, vec3(1.0), lit * (1.0 - uHighlight)), bevel * (0.4 + 0.6 * uHighlight));
+  float outline = 1.0 - smoothstep(0.4, 1.8, min(e.x, e.y));
+  col = mix(col, vec3(1.0, 0.4, 0.02), outline * uHighlight);
 
   col = mix(col, col * 1.08 + vec3(0.05, 0.04, 0.0), uHighlight * 0.55);
 

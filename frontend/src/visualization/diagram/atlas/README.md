@@ -4,6 +4,8 @@ The 3D view renders an **AtlasLayout**: one vertical residual stream per tower (
 
 Use `b.section` with the IDs of the blocks a camera shortcut should frame. The layout stores these in `AtlasSection.blockIds`. Decoder-only layouts widen world-space geometry and connectors before computing bounds. Cell counts and model dimensions stay unchanged.
 
+Set `AtlasOptions.depth` to `compact`, `standard` (default), or `expanded`. The atlas applies this choice before computing camera bounds. Plugins should supply the original z coordinates and physical depths, with logical cell counts independent of spacing.
+
 ## Unified Plugin System
 
 All architecture-building **and** 3D animation logic lives in pluggable registries (`plugins.ts`, `animators.ts`, `builtins.ts`):

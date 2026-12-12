@@ -175,6 +175,7 @@ export interface AtlasOptions {
   routing?: FlowMoeRouting
   predictions?: FlowPrediction[]
   visionPredictions?: FlowPrediction[]
+  depth?: 'compact' | 'standard' | 'expanded'
 }
 
 /* ------------------------------------------------------------------------------------------------

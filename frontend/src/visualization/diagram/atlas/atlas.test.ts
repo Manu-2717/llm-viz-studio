@@ -110,6 +110,28 @@ describe('layer-by-layer steps', () => {
   })
 })
 
+describe('3D tensor spacing', () => {
+  it('separates heads and gated projections while preserving shape, cell indices and flow dependencies', () => {
+    const s = spec('Qwen/Qwen3-0.6B')
+    const options = { tokens: [], grid: null, preset: 3 as const, selectedLayer: 0, selectedVisionLayer: 0 }
+    const compact = buildModelAtlas(s, { ...options, depth: 'compact' })
+    const standard = buildModelAtlas(s, options)
+    const spread = buildModelAtlas(s, { ...options, depth: 'expanded' })
+    for (const id of ['tL0_h1_scores', 'tL0_w_up2']) {
+      const z = (layout: AtlasLayout) => layout.blockById.get(id)!.z
+      expect(z(spread)).toBeLessThan(z(standard))
+      expect(z(standard)).toBeLessThan(z(compact))
+    }
+    const shapes = (layout: AtlasLayout) => layout.blocks.map(b => [b.id, b.shape, b.cx, b.cy, b.cz])
+    expect(shapes(spread)).toEqual(shapes(compact))
+    expect(spread.flows).toEqual(compact.flows)
+    for (const b of spread.blocks) {
+      expect(b.z - b.dz / 2).toBeGreaterThanOrEqual(spread.bounds.min.z)
+      expect(b.z + b.dz / 2).toBeLessThanOrEqual(spread.bounds.max.z)
+    }
+  })
+})
+
 describe('architecture accuracy', () => {
   it('OLMo 3 normalizes branch outputs and switches to global attention on layer 3', () => {
     const s = parseConfig(olmo3, 'olmo3')

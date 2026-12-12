@@ -176,6 +176,12 @@ def main() -> int:
             page.locator("#diagram-layer-select").select_option("3")
             shortcuts = page.get_by_role("navigation", name="3D camera shortcuts")
             attention = shortcuts.get_by_role("button", name="Layer 3 · Attention")
+            spacing = page.get_by_role("group", name="Tensor spacing")
+            for name in ("Compact", "Spread", "Standard"):
+                button = spacing.get_by_role("button", name=name)
+                button.click(timeout=10000)
+                assert button.get_attribute("aria-pressed") == "true"
+                assert page.locator(".scene3d-host canvas").count() == 1
             attention.click(timeout=10000)
             assert "NoPE" in attention.get_attribute("title")
             shortcuts.get_by_role("button", name="Fit model").click()

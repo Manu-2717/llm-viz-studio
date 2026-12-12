@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTheme } from '../../theme'
 import * as THREE from 'three'
+import { bakeStudioLight, studioBackdrop, tensorGeometryCache } from './studioLighting'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import type { ArchSpec } from '../../engine/spec'
 import type { DetailPreset, DiagramLayout } from '../../engine/semantic/types'
@@ -32,6 +33,7 @@ import {
   type AtlasArrow,
   type AtlasBlock,
   type AtlasLayout,
+  type AtlasOptions,
   type AtlasRole,
   type AtlasStream,
   type AtlasText,
@@ -137,6 +139,7 @@ interface Thread {
 }
 
 interface Content {
+  lightMap: THREE.WebGLRenderTarget
   atlas: AtlasLayout
   reg: ResourceRegistry
   root: THREE.Group
@@ -261,12 +264,14 @@ function makeBackgroundTexture(dark: boolean): THREE.Texture | null {
  * Scene content build
  * ---------------------------------------------------------------------------------------------- */
 
-function buildContent(atlas: AtlasLayout, preset: DetailPreset, dark: boolean): Content {
+function buildContent(renderer: THREE.WebGLRenderer, atlas: AtlasLayout, preset: DetailPreset, dark: boolean): Content {
   const reg = new ResourceRegistry()
   const root = new THREE.Group()
   const blocks = new Map<string, BlockRuntime>()
   const pickables: THREE.Object3D[] = []
   const detail = preset >= 2 ? 1 : 0.7
+  const geometryFor = tensorGeometryCache(reg)
+  const tensors: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>[] = []
   const unitBox = reg.trackGeo(new THREE.BoxGeometry(1, 1, 1))
 
   for (const blk of atlas.blocks) {
@@ -276,8 +281,9 @@ function buildContent(atlas: AtlasLayout, preset: DetailPreset, dark: boolean): 
     if (blk.render === 'tensor') {
       mat = createTensorMaterial(reg, blk, detail)
       mat.uniforms.uBg.value.set(dark ? '#0f172a' : STUDIO_BG)
-      mesh = new THREE.Mesh(unitBox, mat)
-      mesh.scale.set(blk.dx, blk.dy, blk.dz)
+      const tensor = new THREE.Mesh(geometryFor(blk), mat)
+      tensors.push(tensor)
+      mesh = tensor
     } else {
       const tex =
         blk.render === 'tokens'
@@ -461,7 +467,10 @@ function buildContent(atlas: AtlasLayout, preset: DetailPreset, dark: boolean): 
     sections.push({ label, mats, lineMat, h: sec.top - sec.bottom })
   }
 
-  return { atlas, reg, root, blocks, handles, pickables, arrows, texts, streams, threads, tileCursor, sections }
+  const backdrop = studioBackdrop(reg, atlas.blocks, dark)
+  if (backdrop) root.add(backdrop)
+  const lightMap = bakeStudioLight(renderer, tensors)
+  return { lightMap, atlas, reg, root, blocks, handles, pickables, arrows, texts, streams, threads, tileCursor, sections }
 }
 
 function ensureHalo(c: Content, rt: BlockRuntime): THREE.Mesh {
@@ -536,6 +545,7 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
   const [webglUnavailable, setWebglUnavailable] = useState(false)
   const [contextLost, setContextLost] = useState(false)
   const [hover, setHover] = useState<HoverInfo | null>(null)
+  const [depth, setDepth] = useState<AtlasOptions['depth']>('standard')
   const [guideOpen, setGuideOpen] = useState(true)
 
   const stageIdx = Math.max(0, Math.min(flowTimeline.length - 1, activeStageIndex))
@@ -562,10 +572,11 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
         routing,
         predictions: textPreds,
         visionPredictions: visionPreds,
+        depth,
       }),
     // tokensKey captures token content changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [spec, preset, selectedLayer, selectedVisionLayer, tokensKey, visionGrid, routing, textPreds, visionPreds],
+    [spec, preset, selectedLayer, selectedVisionLayer, tokensKey, visionGrid, routing, textPreds, visionPreds, depth],
   )
 
   const live = useRef({
@@ -1132,7 +1143,7 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
         for (const sec of ordered) {
           const dist = camera.position.distanceTo(sec.label.position)
           const headerPx = (1.9 * pxPerWorld) / Math.max(1, camera.position.distanceTo(controls.target))
-          const zoomedOut = Math.min(1, Math.max(0, (8 - headerPx) / 3))
+          const zoomedOut = Math.min(1, Math.max(0, (12 - headerPx) / 3))
           const op = zoomedOut * (spotlight ? 0.55 : 1)
           sec.lineMat.opacity = 0.1 + 0.7 * zoomedOut
           for (const mm of sec.mats) mm.opacity = op
@@ -1140,7 +1151,9 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
           const sx = tmpA.x * eng.width * 0.5
           const sy = tmpA.y * eng.height * 0.5
           const clash = placed.some(([px, py]) => Math.abs(px - sx) < 240 && Math.abs(py - sy) < 38)
-          sec.label.visible = op > 0.02 && !clash
+          // Leave the top-right tour action clear as a section moves behind it.
+          const underAction = !isTour && sy > eng.height / 2 - 84 && sx > eng.width / 2 - 450
+          sec.label.visible = op > 0.02 && !clash && !underAction
           if (sec.label.visible) placed.push([sx, sy])
           sec.label.quaternion.copy(camera.quaternion)
           sec.label.scale.setScalar((Math.min(21, Math.max(15, eng.width / 44)) * dist) / pxPerWorld)
@@ -1192,6 +1205,7 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
       controls.dispose()
       if (eng.content) {
         scene.remove(eng.content.root)
+        eng.content.lightMap.dispose()
         eng.content.reg.disposeAll()
         eng.content = null
       }
@@ -1218,11 +1232,13 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
     const eng = engineRef.current
     if (!eng) return
     const old = eng.content
-    const content = buildContent(atlas, preset, theme === 'dark')
+    if (contextLost) return
+    const content = buildContent(eng.renderer, atlas, preset, theme === 'dark')
     eng.scene.add(content.root)
     eng.content = content
     if (old) {
       eng.scene.remove(old.root)
+      old.lightMap.dispose()
       old.reg.disposeAll()
     }
     eng.guideWanted = mode === 'tour' && guideOpen
@@ -1245,7 +1261,7 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
       eng.goal = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [atlas, theme])
+  }, [atlas, theme, contextLost])
 
   /* -------------------------------- Camera: follow / focus / reset -------------------------------- */
   const focusStage = (force: boolean) => {
@@ -1539,6 +1555,19 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
               </button>
             ))}
           </nav>
+          <div className="atlas-depth" role="group" aria-label="Tensor spacing">
+            {(['compact', 'standard', 'expanded'] as const).map((choice, i) => (
+              <button type="button" key={choice} aria-pressed={depth === choice} onClick={() => setDepth(choice)}>
+                <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+                  {[-1, 0, 1].map(k => (
+                    <path key={k} d="M2 9l7-3 7 3-7 3z" transform={`translate(0 ${k * (2 + i * 1.5)})`}
+                      fill="currentColor" fillOpacity={0.25 + (k + 1) * 0.28} />
+                  ))}
+                </svg>
+                {['Compact', 'Standard', 'Spread'][i]}
+              </button>
+            ))}
+          </div>
           <span className="scene3d-explore-hint">Drag to orbit · Shift + drag to pan · Scroll to zoom</span>
         </div>
       )}
@@ -1601,10 +1630,19 @@ export function Scene3DCanvas(props: Scene3DCanvasProps) {
         .atlas-nav button:first-child { color: var(--accent-primary); background: var(--bg-surface-subtle); margin-bottom: 3px; }
         .atlas-nav button:hover, .atlas-nav button:focus-visible { background: var(--bg-app); color: var(--accent-primary); }
         .atlas-nav button span { color: var(--text-muted); font: 500 11px ui-monospace, monospace; width: 16px; }
+        .atlas-depth { display: flex; width: max-content; gap: 3px; pointer-events: auto; position: absolute; left: 0; bottom: 46px; padding: 4px; border-radius: 11px; background: var(--bg-surface); border: 1px solid var(--border-subtle); box-shadow: 0 4px 16px #1938630d; }
+        .atlas-depth button { display: flex; gap: 5px; align-items: center; padding: 6px 9px; background: transparent; color: var(--text-muted); border: 0; border-radius: 7px; cursor: pointer; font: 600 12px system-ui; }
+        .atlas-depth button:hover { background: var(--bg-app); }
+        .atlas-depth button[aria-pressed=true] { background: var(--accent-primary); color: var(--on-primary); }
         @container (max-width: 820px) {
+          .atlas-depth { bottom: 58px; }
           .atlas-nav { display: flex; position: absolute; bottom: 0; max-width: 100%; white-space: nowrap; }
           .atlas-nav button { width: auto; }
           .scene3d-explore-hint, .scene3d-explore-bar + .sg-legend { display: none; }
+        }
+        @container (max-width: 350px) {
+          .atlas-depth button { padding: 5px 6px; }
+          .atlas-depth svg { display: none; }
         }
         @container (max-width: 950px) { .scene3d-explore-hint { display: none; } }
         .scene3d-start-tour {
