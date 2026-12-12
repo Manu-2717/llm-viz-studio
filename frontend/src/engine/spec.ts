@@ -7,16 +7,24 @@ export const QK_NORM_MODEL_TYPES = new Set([
   'qwen4_moe_text',
   'qwen3_next',
   'qwen3_5',
+  'qwen3_5_text',
+  'qwen3_5_moe',
+  'qwen3_5_moe_text',
   'qwen3.5',
   'qwen3_vl',
   'qwen3_vl_text',
   'qwen3_vl_moe',
   'qwen3_vl_moe_text',
   'olmo2',
+  'olmo3',
   'gemma3',
   'gemma3_text',
 ])
 
+const QWEN_HYBRID_TYPES = new Set([
+  'qwen3_5', 'qwen3_5_moe', 'qwen4_moe',
+  'qwen3_5_vision', 'qwen3_5_moe_vision', 'qwen4_moe_vision',
+])
 const QWEN_VL_MODEL_TYPES = new Set([
   'qwen2_vl',
   'qwen2_5_vl',
@@ -24,10 +32,9 @@ const QWEN_VL_MODEL_TYPES = new Set([
   'qwen3_vl_vision',
   'qwen3_vl_moe',
   'qwen3_vl_moe_vision',
-  'qwen4_moe',
-  'qwen4_moe_vision',
+  ...QWEN_HYBRID_TYPES,
 ])
-export const POST_NORM_MODEL_TYPES = new Set(['olmo2'])
+export const POST_NORM_MODEL_TYPES = new Set(['olmo2', 'olmo3'])
 export const SANDWICH_NORM_MODEL_TYPES = new Set(['gemma2', 'gemma3', 'gemma3_text'])
 
 export const VISION_MODEL_TYPES = new Set([
@@ -241,6 +248,8 @@ export interface ArchSpec {
   parallel_norms?: 1 | 2
   tied_embeddings: boolean
   mlp_bias?: boolean
+  delta?: DeltaSpec | null
+  rope_layers?: boolean[] | null
   layer_types?: string[] | null
   total_params: number
   active_params: number
@@ -276,6 +285,55 @@ function dtypeFromConfig(cfg: Record<string, any>): { bytes: number; dtype: stri
     return { bytes: 1, dtype: raw.includes('e5m2') ? 'F8_E5M2' : 'F8_E4M3', assumed: false }
   }
   return { bytes: 2, dtype: null, assumed: true }
+}
+
+export interface DeltaSpec {
+  keyHeads: number
+  valueHeads: number
+  keyDim: number
+  valueDim: number
+  kernel: number
+  streams: number | null
+  indexBudget: number | null
+  pleLayers: number[]
+}
+
+function parseDelta(cfg: Record<string, any>, modelType: string): DeltaSpec | null {
+  if (!/^qwen(?:4_moe|3_5(?:_moe)?)(?:_text)?$/.test(modelType)) return null
+  const { linear_num_key_heads: keyHeads, linear_num_value_heads: valueHeads,
+    linear_key_head_dim: keyDim, linear_value_head_dim: valueDim, linear_conv_kernel_dim: kernel } = cfg
+  if (![keyHeads, valueHeads, keyDim, valueDim, kernel].every(x => Number.isInteger(x) && x > 0)) return null
+  return { keyHeads, valueHeads, keyDim, valueDim, kernel, streams: cfg.hc_count ?? null,
+    indexBudget: cfg.indexer_budget ?? null, pleLayers: Array.isArray(cfg.ple_layer_ids) ? cfg.ple_layer_ids : [] }
+}
+
+export function deltaAt(spec: ArchSpec, layer: number): DeltaSpec | null {
+  return spec.layer_types?.[layer] === 'linear_attention' ? spec.delta ?? null : null
+}
+
+export function deltaParams(d: DeltaSpec, h: number): number {
+  const v = d.valueHeads * d.valueDim
+  const qkv = 2 * d.keyHeads * d.keyDim + v
+  // QKV, output gate, output projection, two head gates, depthwise convolution, A, dt and norm.
+  return h * (qkv + 2 * v + 2 * d.valueHeads) + d.kernel * qkv + 2 * d.valueHeads + d.valueDim
+}
+
+export function usesRope(spec: ArchSpec, layer: number): boolean {
+  return !deltaAt(spec, layer) && spec.positional === 'rope' && spec.rope_layers?.[layer] !== false
+}
+
+// Despite its name, HF no_rope_layers uses 1 for a layer that applies RoPE.
+function smolRopeLayers(cfg: Record<string, any>, layers: number): boolean[] | null {
+  const flags = cfg.no_rope_layers
+  if (flags != null) {
+    return Array.isArray(flags) && flags.length === layers && flags.every(x => [0, 1, true, false].includes(x))
+      ? flags.map(Boolean)
+      : null
+  }
+  const interval = cfg.no_rope_layer_interval
+  return Number.isInteger(interval) && interval > 0
+    ? Array.from({ length: layers }, (_, i) => (i + 1) % interval !== 0)
+    : null
 }
 
 export function isLayerMoe(spec: ArchSpec, layerIndex: number): boolean {
@@ -385,7 +443,8 @@ export function computeKvCachePerTokenBytes(s: ArchSpec, dtypeBytes = 2): number
   const perLayer = a.mla
     ? a.mla.kv_lora_rank + a.mla.qk_rope_head_dim
     : 2 * a.num_kv_heads * a.head_dim
-  return s.num_layers * perLayer * dtypeBytes
+  const recurrent = s.delta ? s.layer_types?.filter(t => t === 'linear_attention').length ?? 0 : 0
+  return (s.num_layers - recurrent) * perLayer * dtypeBytes
 }
 
 function buildKvCacheNote(
@@ -401,6 +460,7 @@ function buildKvCacheNote(
   if (s.attention.mla) {
     parts.push(`MLA latent (${s.attention.mla.kv_lora_rank} + ${s.attention.mla.qk_rope_head_dim} dims/layer)`)
   }
+  if (s.delta) parts.push('Attention KV only, excludes recurrent and indexer state')
   if (s.attention.sliding_window) {
     parts.push(
       s.attention.sliding_pattern
@@ -435,10 +495,12 @@ function estimateTextParams(s: ArchSpec, dtypeBytes: number, dtypeName: string |
   const normsPerLayer = normsPerBlock * singleNormParams
   const finalNorm = singleNormParams
 
-  const attn = attnParams(s)
+  const full = attnParams(s) + (s.delta ? h * s.attention.num_heads * s.attention.head_dim : 0)
   let total = 0
   let active = 0
   for (let layer = 0; layer < s.num_layers; layer++) {
+    const delta = deltaAt(s, layer)
+    const attn = delta ? deltaParams(delta, h) : full
     total += attn + normsPerLayer
     active += attn + normsPerLayer
     if (isLayerMoe(s, layer)) {
@@ -638,14 +700,7 @@ function parseVisionConfig(
     'siglip2_vision_model',
     'paligemma',
     'gemma3',
-    'qwen2_vl',
-    'qwen2_5_vl',
-    'qwen3_vl',
-    'qwen3_vl_vision',
-    'qwen3_vl_moe',
-    'qwen3_vl_moe_vision',
-    'qwen4_moe',
-    'qwen4_moe_vision',
+    ...QWEN_VL_MODEL_TYPES,
     'pixtral',
   ])
   const explicitCls = getVal<boolean>(vcfg, 'class_token', 'use_cls_token')
@@ -669,14 +724,14 @@ function parseVisionConfig(
   const mlpType: 'mlp' | 'swiglu' =
     vcfg.use_swiglu_ffn === true ||
     vmt === 'pixtral' ||
-    ((vmt === 'qwen2_5_vl' || vmt === 'qwen3_vl' || vmt === 'qwen3_vl_vision' || vmt === 'qwen3_vl_moe' || vmt === 'qwen3_vl_moe_vision' || vmt === 'qwen4_moe' || vmt === 'qwen4_moe_vision') && activation === 'silu')
+    (QWEN_VL_MODEL_TYPES.has(vmt) && vmt !== 'qwen2_vl' && activation === 'silu')
       ? 'swiglu'
       : 'mlp'
 
   const normType: 'layernorm' | 'rmsnorm' =
     vcfg.norm_type === 'rmsnorm' ||
     'rms_norm_eps' in vcfg ||
-    QWEN_VL_MODEL_TYPES.has(vmt) ||
+    (QWEN_VL_MODEL_TYPES.has(vmt) && !QWEN_HYBRID_TYPES.has(vmt)) ||
     vmt === 'pixtral'
       ? 'rmsnorm'
       : 'layernorm'
@@ -964,11 +1019,12 @@ function parseFusionConfig(rawCfg: Record<string, any>, textRaw: Record<string, 
       image_token_index: getVal<number>(rawCfg, 'image_token_index', 'image_token_id'),
     }
   }
+  const rope = textRaw.rope_parameters ?? textRaw.rope_scaling
   return {
     strategy: 'token_concat',
     cross_attention_layers: [],
     image_token_bidirectional: mt === 'gemma3',
-    mrope_section: Array.isArray(textRaw.rope_scaling?.mrope_section) ? textRaw.rope_scaling.mrope_section : null,
+    mrope_section: Array.isArray(rope?.mrope_section) ? rope.mrope_section : null,
     image_token_index: getVal<number>(rawCfg, 'image_token_index', 'image_token_id'),
   }
 }
@@ -1103,7 +1159,7 @@ function parseTextSpec(
     sliding_window: sliding,
     sliding_pattern: pattern,
     qk_norm: qkNorm,
-    qk_norm_per_head: mtLower !== 'olmo2',
+    qk_norm_per_head: !POST_NORM_MODEL_TYPES.has(mtLower),
     attention_bias: attentionBias,
     o_proj_bias: oProjBias,
     qkv_fused: qkvFused,
@@ -1140,7 +1196,7 @@ function parseTextSpec(
   }
 
   const rawTheta = getVal<number>(cfg, 'rope_theta', 'rotary_emb_base', 'rope_embedding_base')
-  const theta = rawTheta ?? (mtLower === 'llama' && !cfg.alibi ? 10000 : null)
+  const theta = rawTheta ?? cfg.rope_parameters?.rope_theta ?? (mtLower === 'llama' && !cfg.alibi ? 10000 : null)
   let positional: 'rope' | 'learned' | 'alibi' | 'nope' = 'nope'
   if (cfg.alibi) {
     positional = 'alibi'
@@ -1218,7 +1274,9 @@ function parseTextSpec(
     parallel_norms: parallelBlock ? (mtLower === 'gpt_neox' || Boolean(cfg.new_decoder_architecture) ? 2 : 1) : undefined,
     tied_embeddings: tiedEmbeddings,
     mlp_bias: mlpBias,
+    delta: parseDelta(cfg, mtLower),
     layer_types: layerTypes,
+    rope_layers: mtLower === 'smollm3' ? smolRopeLayers(cfg, layers) : null,
     total_params: 0,
     active_params: 0,
     embed_params: 0,

@@ -24,7 +24,7 @@ export const sequentialTopology: TopologyPlugin = {
       id: 'res1',
       stage: sk('residual_1'),
       name: 'Residual + attention',
-      desc: 'The residual stream after adding the attention output: x = x + Attention(Norm(x)). Every layer reads from and writes to this stream.',
+      desc: 'The residual stream after adding the attention output: the attention branch joins the skip connection. Every layer reads from and writes to this stream.',
       residIn,
       branches: [mixOut],
       top: mixY,
@@ -34,11 +34,12 @@ export const sequentialTopology: TopologyPlugin = {
     ffnHeader(args, n2.y)
     const { out: mlpOut } = ffn.build(ctx, n2.ln, n2.y)
     let branchOut = mlpOut
-    if (cfg.normMode === 'sandwich') {
+    if (cfg.normMode === 'sandwich' || cfg.normMode === 'post') {
+      const normStage = sk(cfg.normMode === 'post' ? 'norm_2' : 'post_ffn_norm')
       const postFfn = b.mk({
         id: `${p}post_ffn_ln`,
         name: `Post-FFN ${cfg.normName}`,
-        desc: 'Sandwich norm: rescales the MLP output before adding it back to the residual stream.',
+        desc: 'Rescales the MLP output before adding it back to the residual stream.',
         role: 'agg',
         xc: lnC,
         w: WT,
@@ -54,8 +55,8 @@ export const sequentialTopology: TopologyPlugin = {
         label: 'Post-FFN Norm',
         labelSize: 0.68,
       })
-      b.flow(sk('post_ffn_norm'), 'map', [{ dst: postFfn.id, a: mlpOut.id }])
-      b.arrow(`${p}a_mo_pfn`, [lnC, mlpOut.y - mlpOut.dy / 2 - 0.15], [lnC, postFfn.y + postFfn.dy / 2 + 0.15], ACT_COLOR, [sk('post_ffn_norm')], 0.9)
+      b.flow(normStage, 'map', [{ dst: postFfn.id, a: mlpOut.id }])
+      b.arrow(`${p}a_mo_pfn`, [lnC, mlpOut.y - mlpOut.dy / 2 - 0.15], [lnC, postFfn.y + postFfn.dy / 2 + 0.15], ACT_COLOR, [normStage], 0.9)
       branchOut = postFfn
     } else {
       b.flow(sk('post_ffn_norm'), 'map', [{ dst: mlpOut.id, a: mlpOut.id }])
@@ -64,7 +65,7 @@ export const sequentialTopology: TopologyPlugin = {
       id: 'res2',
       stage: sk('residual_2'),
       name: `Residual after ${stream === 'vision' ? 'vision ' : ''}layer ${layer}`,
-      desc: 'The residual stream after this whole layer: x = x + MLP(Norm(x)). It flows straight down into the next layer.',
+      desc: 'The residual stream after this whole layer: the MLP branch joins the skip connection. It flows straight down into the next layer.',
       residIn: res1,
       branches: [branchOut],
       top: branchOut.y + branchOut.dy / 2,

@@ -1,3 +1,5 @@
+import { deltaSteps } from './delta'
+import { deltaAt, usesRope } from '../spec'
 import { isLayerMoe, type ArchSpec, type VisionSpec, type ProjectorSpec } from '../spec'
 import type { DetailPreset, DiagramLayout, SemanticNode } from './types'
 
@@ -1172,7 +1174,8 @@ function buildDecoderLayerAndHeadStages(opts: {
     return tokens[textIdx]?.text ?? `t${idx}`
   })
 
-  const attnMatrix = buildAttentionMatrix({
+  const delta = deltaAt(spec, L)
+  const attnMatrix = delta || spec.delta?.indexBudget ? undefined : buildAttentionMatrix({
     size: tokLabels.length,
     mask: maskKind,
     seed: fnv1a32(`${spec.name}:dec:${L}:${prompt}`),
@@ -1187,7 +1190,7 @@ function buildDecoderLayerAndHeadStages(opts: {
   const norm1Stage: RawFlowStage = {
     id: 'norm_1',
     title: spec.norm_mode === 'post' ? `Post-Attn ${normName} (L=${L})` : `${normName} 1 (L=${L})`,
-    subtitle: `Normalizes residual stream [${H}]`,
+    subtitle: spec.norm_mode === 'post' ? `Normalizes attention output [${H}]` : `Normalizes residual stream [${H}]`,
     formula: spec.norm_type === 'layernorm' ? 'LN_1(x) = (x - mu)/sigma * gamma + beta' : 'RMSNorm(x) = x / sqrt(mean(x^2)+eps) * gamma',
     role: 'aggregate',
     targetNodeIds: resolver.pick([norm1Id]),
@@ -1241,7 +1244,31 @@ function buildDecoderLayerAndHeadStages(opts: {
   }
 
   const attnDetailStages: RawFlowStage[] = []
-  if (spec.attention.kind === 'MLA' && spec.attention.mla && !isCrossLayer) {
+  if (spec.delta?.streams) {
+    norm1Stage.title = 'Attention hyper-connection'
+    norm1Stage.subtitle = `Mix ${spec.delta.streams} residual streams`
+    norm1Stage.formula = 'X = mix(residual streams)'
+  }
+  if (!delta && spec.delta?.indexBudget) {
+    attnMacroStage.title = `Indexed GQA (L=${L})`
+    attnMacroStage.subtitle = `Sparse attention · index budget ${spec.delta.indexBudget} tokens`
+    attnMacroStage.formula = 'Softmax(Q · Kᵀ / √d + indexed causal mask) · V'
+  }
+  if (delta) {
+    attnMacroStage.title = `Gated DeltaNet (L=${L})`
+    attnMacroStage.subtitle = `${delta.keyHeads} key heads · ${delta.valueHeads} value heads`
+    attnMacroStage.formula = 'Causal convolution → recurrent delta update → gated output'
+    const steps = deltaSteps(delta, H)
+    const target = (i: number) => resolver.pick([`layer_${L}_${steps[i].id}`], [attnId])
+    steps.forEach(({ id, title, subtitle, formula, width }, i) => {
+      attnDetailStages.push({
+        id, title, subtitle, formula, role: 'activation', minPreset: 2,
+        targetNodeIds: target(i), edgeFlowFromIds: i ? target(i - 1) : resolver.pick([norm1Id]),
+        edgeFlowToIds: i + 1 < steps.length ? target(i + 1) : resolver.pick([res1Id]),
+        tensorShape: id === 'delta_state' ? `[1, ${delta.valueHeads}, ${delta.keyDim}, ${delta.valueDim}]` : `[1, ${S}, ${width}]`,
+      })
+    })
+  } else if (spec.attention.kind === 'MLA' && spec.attention.mla && !isCrossLayer) {
     const m = spec.attention.mla
     const qkDim = m.qk_nope_head_dim + m.qk_rope_head_dim
     attnDetailStages.push(
@@ -1252,7 +1279,7 @@ function buildDecoderLayerAndHeadStages(opts: {
         formula: 'c_KV, k_rope = kv_a_proj(x); c_Q = q_a_proj(x)',
         role: 'weights',
         targetNodeIds: resolver.pick([`layer_${L}_qa`, `layer_${L}_qa_norm`, `layer_${L}_kva`, `layer_${L}_kva_norm`], [attnId]),
-        edgeFlowFromIds: resolver.pick([norm1Id]),
+        edgeFlowFromIds: spec.norm_mode === 'post' ? incomingNodeIds : resolver.pick([norm1Id]),
         edgeFlowToIds: resolver.pick([`layer_${L}_qb`, `layer_${L}_kvb`, attnId]),
         tensorShape: `[1, ${S}, ${m.kv_lora_rank + m.qk_rope_head_dim}]`,
         minPreset: 2,
@@ -1335,11 +1362,11 @@ function buildDecoderLayerAndHeadStages(opts: {
     attnDetailStages.push({
       id: 'qkv_proj',
       title: isCrossLayer ? 'Cross-Attn Q_text, K_vis, V_vis Projections' : 'Q, K, V Projections',
-      subtitle: `${H} -> Q[${qDim}], K[${kvDim}], V[${kvDim}]`,
-      formula: isCrossLayer ? 'Q = X_txt·W_q, K = Z_vis·W_k, V = Z_vis·W_v' : 'Q = x·W_q, K = x·W_k, V = x·W_v',
+      subtitle: spec.delta ? `${H} → Q + gate [2 × ${qDim}], K/V [${kvDim} each]` : `${H} -> Q[${qDim}], K[${kvDim}], V[${kvDim}]`,
+      formula: spec.delta ? '[Q, gate] = split(X · W_q), K = X · W_k, V = X · W_v' : isCrossLayer ? 'Q = X_txt·W_q, K = Z_vis·W_k, V = Z_vis·W_v' : 'Q = x·W_q, K = x·W_k, V = x·W_v',
       role: 'weights',
       targetNodeIds: resolver.pick(qkvTargets, [attnId]),
-      edgeFlowFromIds: resolver.pick([norm1Id]),
+      edgeFlowFromIds: spec.norm_mode === 'post' ? incomingNodeIds : resolver.pick([norm1Id]),
       edgeFlowToIds: resolver.pick([qkNormId, ropeId, scoresId, attnId]),
       tensorShape: isCrossLayer
         ? `Q:[1,${qHeads},${S},${headDim}], KV:[1,${kvHeads},N_vis,${headDim}]`
@@ -1353,7 +1380,9 @@ function buildDecoderLayerAndHeadStages(opts: {
       attnDetailStages.push({
         id: 'qk_norm',
         title: 'QK-Norm (RMSNorm on Q & K)',
-        subtitle: `Per-head stabilization [${headDim}]`,
+        subtitle: spec.attention.qk_norm_per_head === false
+          ? `Before splitting heads: Q[${qDim}], K[${kvDim}]`
+          : `Per-head stabilization [${headDim}]`,
         formula: 'Q = RMSNorm(Q), K = RMSNorm(K)',
         role: 'aggregate',
         targetNodeIds: resolver.pick([qkNormId], [attnId]),
@@ -1364,7 +1393,7 @@ function buildDecoderLayerAndHeadStages(opts: {
       })
     }
 
-    if (!isCrossLayer && (spec.positional === 'rope' || spec.fusion?.mrope_section)) {
+    if (!isCrossLayer && (usesRope(spec, L) || spec.fusion?.mrope_section)) {
       const isMrope = Boolean(spec.modality === 'vlm' && spec.fusion?.mrope_section)
       attnDetailStages.push({
         id: 'rope',
@@ -1385,21 +1414,21 @@ function buildDecoderLayerAndHeadStages(opts: {
     attnDetailStages.push(
       {
         id: 'attn_scores_softmax',
-        title: isCrossLayer
+        title: spec.delta?.indexBudget ? 'Indexed causal mask + softmax' : isCrossLayer
           ? 'Cross-Attention Softmax'
           : isVlmPrefixBidir
             ? 'Prefix-Bidirectional + Causal Softmax'
             : maskKind === 'sliding_window'
               ? `Sliding Window Causal (W=${spec.attention.sliding_window}) + Softmax`
               : 'Causal Mask + Softmax',
-        subtitle: isCrossLayer
+        subtitle: spec.delta?.indexBudget ? `Input-dependent selection · budget ${spec.delta.indexBudget}` : isCrossLayer
           ? `Full attention over visual keys [${qHeads}, ${S}, N_vis]`
           : isVlmPrefixBidir
             ? `Bidirectional on image prefix, causal on text [${qHeads}, ${S}, ${S}]`
             : maskKind === 'sliding_window'
               ? `Banded lower-triangular i - ${spec.attention.sliding_window} < j <= i [${qHeads}, ${S}, ${S}]`
               : `Lower-triangular causal mask (upper triangle = 0) [${qHeads}, ${S}, ${S}]`,
-        formula: isCrossLayer
+        formula: spec.delta?.indexBudget ? 'Softmax(Q · Kᵀ / √d + indexed causal mask)' : isCrossLayer
           ? `Softmax(Q_txt · K_vis^T / sqrt(${headDim}))`
           : isVlmPrefixBidir
             ? `Softmax(Q · K^T / sqrt(${headDim}) + M_prefix_bidir)`
@@ -1430,14 +1459,14 @@ function buildDecoderLayerAndHeadStages(opts: {
         id: 'o_proj',
         title: 'Output Projection (o_proj)',
         subtitle: `${qDim} -> ${H}`,
-        formula: isCrossLayer ? 'O = tanh(gate) * (Context · W_o)' : 'O = Context · W_o',
+        formula: spec.delta ? 'O = (Context ⊙ sigmoid(gate)) · W_o' : isCrossLayer ? 'O = tanh(gate) * (Context · W_o)' : 'O = Context · W_o',
         role: 'weights',
         targetNodeIds: resolver.pick(
           isCrossLayer ? [oProjId, `layer_${L}_cross_gate`] : [oProjId],
           [attnId]
         ),
         edgeFlowFromIds: resolver.pick([ctxId], [attnId]),
-        edgeFlowToIds: resolver.pick([postAttnNormId, res1Id]),
+        edgeFlowToIds: spec.norm_mode === 'post' ? resolver.pick([norm1Id]) : resolver.pick([postAttnNormId, res1Id]),
         tensorShape: `[1, ${S}, ${H}]`,
         minPreset: 2,
       }
@@ -1482,9 +1511,9 @@ function buildDecoderLayerAndHeadStages(opts: {
 
   const norm2Stage: RawFlowStage = {
     id: 'norm_2',
-    title: spec.norm_mode === 'post' ? `Post-FFN ${normName} (L=${L})` : `${normName} 2 (L=${L})`,
-    subtitle: `Normalizes activations before ${isMoe ? 'MoE' : 'FFN'} [${H}]`,
-    formula: spec.norm_type === 'layernorm' ? 'LN_2(x_mid)' : 'RMSNorm_2(x_mid)',
+    title: spec.delta?.streams ? 'MLP hyper-connection' : spec.norm_mode === 'post' ? `Post-FFN ${normName} (L=${L})` : `${normName} 2 (L=${L})`,
+    subtitle: spec.delta?.streams ? `Mix ${spec.delta.streams} residual streams` : spec.norm_mode === 'post' ? `Normalizes FFN output [${H}]` : `Normalizes activations before ${isMoe ? 'MoE' : 'FFN'} [${H}]`,
+    formula: spec.delta?.streams ? 'X = mix(residual streams)' : spec.norm_mode === 'post' ? 'RMSNorm_2(FFN(x_mid))' : spec.norm_type === 'layernorm' ? 'LN_2(x_mid)' : 'RMSNorm_2(x_mid)',
     role: 'aggregate',
     targetNodeIds: resolver.pick([norm2Id]),
     edgeFlowFromIds: spec.norm_mode === 'post' ? resolver.pick([ffnId]) : resolver.pick([res1Id]),
@@ -1505,8 +1534,8 @@ function buildDecoderLayerAndHeadStages(opts: {
         formula: `sum_{e in TopK} g_e(x) · Expert_e(x)${spec.moe?.shared_experts ? ' + Shared(x)' : ''}`,
         role: 'weights',
         targetNodeIds: resolver.pick([ffnId]),
-        edgeFlowFromIds: resolver.pick([norm2Id, res1Id]),
-        edgeFlowToIds: resolver.pick([postFfnNormId, res2Id]),
+        edgeFlowFromIds: spec.norm_mode === 'post' ? resolver.pick([res1Id]) : resolver.pick([norm2Id, res1Id]),
+        edgeFlowToIds: spec.norm_mode === 'post' ? resolver.pick([norm2Id]) : resolver.pick([postFfnNormId, res2Id]),
         tensorShape: `[1, ${S}, ${H}]`,
         moeRouting,
         minPreset: 1,
@@ -1520,8 +1549,8 @@ function buildDecoderLayerAndHeadStages(opts: {
           : `W_fc2 · ${actLabel}(W_fc1 · x)`,
         role: 'weights',
         targetNodeIds: resolver.pick([ffnId]),
-        edgeFlowFromIds: resolver.pick([norm2Id, res1Id]),
-        edgeFlowToIds: resolver.pick([postFfnNormId, res2Id]),
+        edgeFlowFromIds: spec.norm_mode === 'post' ? resolver.pick([res1Id]) : resolver.pick([norm2Id, res1Id]),
+        edgeFlowToIds: spec.norm_mode === 'post' ? resolver.pick([norm2Id]) : resolver.pick([postFfnNormId, res2Id]),
         tensorShape: `[1, ${S}, ${H}]`,
         minPreset: 1,
       }
@@ -1569,7 +1598,7 @@ function buildDecoderLayerAndHeadStages(opts: {
           hasFused ? [`layer_${L}_gate_up_fused`] : [`layer_${L}_gate_proj`, `layer_${L}_up_proj`],
           [ffnId]
         ),
-        edgeFlowFromIds: resolver.pick([norm2Id, res1Id]),
+        edgeFlowFromIds: spec.norm_mode === 'post' ? resolver.pick([res1Id]) : resolver.pick([norm2Id, res1Id]),
         edgeFlowToIds: resolver.pick([`layer_${L}_act`, `layer_${L}_hadamard`], [ffnId]),
         tensorShape: `[1, ${S}, ${I}]`,
         minPreset: 2,
@@ -1597,7 +1626,7 @@ function buildDecoderLayerAndHeadStages(opts: {
         role: 'weights',
         targetNodeIds: resolver.pick([`layer_${L}_down_proj`], [ffnId]),
         edgeFlowFromIds: resolver.pick([`layer_${L}_hadamard`], [ffnId]),
-        edgeFlowToIds: resolver.pick([postFfnNormId, res2Id]),
+        edgeFlowToIds: spec.norm_mode === 'post' ? resolver.pick([norm2Id]) : resolver.pick([postFfnNormId, res2Id]),
         tensorShape: `[1, ${S}, ${H}]`,
         minPreset: 2,
       }
@@ -1611,7 +1640,7 @@ function buildDecoderLayerAndHeadStages(opts: {
         formula: 'h_1 = x · W_fc1 + b_1',
         role: 'weights',
         targetNodeIds: resolver.pick([`layer_${L}_fc1`], [ffnId]),
-        edgeFlowFromIds: resolver.pick([norm2Id, res1Id]),
+        edgeFlowFromIds: spec.norm_mode === 'post' ? resolver.pick([res1Id]) : resolver.pick([norm2Id, res1Id]),
         edgeFlowToIds: resolver.pick([`layer_${L}_act`], [ffnId]),
         tensorShape: `[1, ${S}, ${I}]`,
         minPreset: 2,
@@ -1636,7 +1665,7 @@ function buildDecoderLayerAndHeadStages(opts: {
         role: 'weights',
         targetNodeIds: resolver.pick([`layer_${L}_fc2`], [ffnId]),
         edgeFlowFromIds: resolver.pick([`layer_${L}_act`], [ffnId]),
-        edgeFlowToIds: resolver.pick([postFfnNormId, res2Id]),
+        edgeFlowToIds: spec.norm_mode === 'post' ? resolver.pick([norm2Id]) : resolver.pick([postFfnNormId, res2Id]),
         tensorShape: `[1, ${S}, ${H}]`,
         minPreset: 2,
       }
@@ -2181,6 +2210,8 @@ function candidateStageIdsForNode(nodeId: string): string[] {
       }
       return ['cross_attention', 'attention']
     }
+    const deltaStep = nodeId.match(/_(delta_(?:qkv|conv|state|gate))$/)
+    if (deltaStep) return [deltaStep[1], 'attention']
     if (nodeId.endsWith('_qa') || nodeId.endsWith('_qa_norm') || nodeId.endsWith('_kva') || nodeId.endsWith('_kva_norm')) {
       return ['mla_latent_proj', 'attention']
     }

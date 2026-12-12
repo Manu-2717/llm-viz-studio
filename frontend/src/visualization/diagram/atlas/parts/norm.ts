@@ -11,13 +11,15 @@ export function buildLayerHeader(ctx: LayerCtx, mixerLabel: string, ffnLabel: st
       : cfg.normMode === 'post'
         ? `Post-${cfg.normName}`
         : cfg.normName
-  const attnTag = cfg.slidingWindow ? `${mixerLabel}, W=${fmtNum(cfg.slidingWindow)}` : cfg.layerType === 'full_attention' ? `${mixerLabel}, full` : mixerLabel
+  const attnTag = cfg.indexBudget ? `Indexed GQA, budget ${cfg.indexBudget}` : cfg.slidingWindow ? `${mixerLabel}, W=${fmtNum(cfg.slidingWindow)}` : cfg.layerType === 'full_attention' ? `${mixerLabel}, full` : mixerLabel
   const topo = cfg.topology === 'parallel' ? ' (attention and MLP in parallel)' : ''
   sectionHeader(
     b,
     `${p}hdr`,
     `${layerWord} ${layer} of ${numLayers}  (opened)`,
-    `${normTag} -> ${attnTag} -> ${ffnLabel}${topo}`,
+    cfg.normMode === 'post'
+      ? `${attnTag} -> ${normTag} -> ${ffnLabel} -> ${normTag}`
+      : `${normTag} -> ${attnTag} -> ${ffnLabel}${topo}`,
     headerX,
     ctx.topY + 0.4,
     [sk('attention'), sk('norm_1')],
@@ -36,6 +38,8 @@ export interface NormResult {
  */
 export function buildNormPart(ctx: LayerCtx, which: 1 | 2, input: AtlasBlock, top: number): NormResult {
   const { b, cfg, T, H, WT, sk, stream, layer, p, fH, lnC, lnR, tokenDim, chanDim } = ctx
+  // Post-norm branches consume the residual directly. Their outputs are normalized below.
+  if (cfg.normMode === 'post') return { ln: input, y: top }
   let y = top
   const agg = b.mk({
     id: `${p}ln${which}_agg`,
@@ -61,7 +65,7 @@ export function buildNormPart(ctx: LayerCtx, which: 1 | 2, input: AtlasBlock, to
   y -= agg.dy + 1.6
   const ln = b.mk({
     id: `${p}ln${which}`,
-    name: `${cfg.normName} ${which}`,
+    name: cfg.streams ? `Mix ${cfg.streams} streams` : `${cfg.normName} ${which}`,
     desc:
       which === 1
         ? `Each token column is normalized (divided by its ${cfg.isRms ? 'RMS' : 'std after subtracting the mean'}) and scaled by a learned gain vector, so ${cfg.hasAttention ? 'attention' : 'the token mixer'} sees well-conditioned inputs.`

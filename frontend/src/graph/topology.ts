@@ -1,3 +1,4 @@
+import { deltaAt, usesRope } from '../engine/spec'
 import type {
   ArchGraph,
   GraphNode,
@@ -754,7 +755,6 @@ export function buildGraph(
   const isGatedMlp = spec.is_gated_mlp !== false
   const isSandwich = spec.norm_mode === 'sandwich'
   const isPostNorm = spec.norm_mode === 'post'
-  const hasRope = spec.positional === 'rope'
 
   // =========================================================================
   // LEVEL 0: WHOLE MODEL MACRO DATAFLOW
@@ -956,8 +956,9 @@ export function buildGraph(
     const isCrossOnlyLayer = Boolean(
       spec.fusion?.strategy === 'cross_attention' && spec.fusion.cross_attention_layers.includes(L)
     )
-    const norm1Ts = idx.find(L, 'input_layernorm', 'text')
-    const attnTs = idx.find(L, 'attention', 'text')
+    const norm1Ts = idx.find(L, spec.delta?.streams ? 'attn_hyper' : isPostNorm ? 'post_attention_layernorm' : 'input_layernorm', 'text')
+    const delta = deltaAt(spec, L)
+    const attnTs = idx.find(L, delta ? 'linear_attn' : 'attention', 'text')
 
     let preRes1Node: string
     if (isCrossOnlyLayer) {
@@ -982,13 +983,13 @@ export function buildGraph(
       addEdge(`l${L}_norm1`, `l${L}_cross_attn`)
       preRes1Node = `l${L}_cross_attn`
     } else if (isPostNorm) {
-      addNode(`l${L}_attn`, `${spec.attention?.kind || 'GQA'} Attention Block`, 'attention_block', {
+      addNode(`l${L}_attn`, delta ? 'Gated DeltaNet' : `${spec.attention?.kind || 'GQA'} Attention Block`, 'attention_block', {
         component: 'text',
         layer: L,
         ts: attnTs,
         in_dim: h,
         out_dim: h,
-        ev: `Self-Attention: ${qHeads} Q heads, ${kvHeads} KV heads, head_dim ${headDim}`,
+        ev: delta ? 'Linear attention with recurrent state' : `Self-Attention: ${qHeads} Q heads, ${kvHeads} KV heads, head_dim ${headDim}`,
         collapsed_count: 6,
       })
       addEdge(`l${L}_in`, `l${L}_attn`)
@@ -1010,16 +1011,16 @@ export function buildGraph(
         in_dim: h,
         out_dim: h,
         shape_str: `[${h}]`,
-        ev: norm1Ts.length > 0 ? norm1Ts[0].name : 'model.layers.N.input_layernorm.weight',
+        ev: norm1Ts.length > 0 ? norm1Ts[0].name : isPostNorm ? 'model.layers.N.post_attention_layernorm.weight' : 'model.layers.N.input_layernorm.weight',
       })
       addEdge(`l${L}_in`, `l${L}_norm1`)
-      addNode(`l${L}_attn`, `${spec.attention?.kind || 'GQA'} Attention Block`, 'attention_block', {
+      addNode(`l${L}_attn`, delta ? 'Gated DeltaNet' : `${spec.attention?.kind || 'GQA'} Attention Block`, 'attention_block', {
         component: 'text',
         layer: L,
         ts: attnTs,
         in_dim: h,
         out_dim: h,
-        ev: `Self-Attention: ${qHeads} Q heads, ${kvHeads} KV heads, head_dim ${headDim}`,
+        ev: delta ? 'Linear attention with recurrent state' : `Self-Attention: ${qHeads} Q heads, ${kvHeads} KV heads, head_dim ${headDim}`,
         collapsed_count: 6,
       })
       addEdge(`l${L}_norm1`, `l${L}_attn`)
@@ -1054,7 +1055,7 @@ export function buildGraph(
 
     const norm2Ts = isSandwich
       ? idx.find(L, 'pre_feedforward_layernorm', 'text')
-      : idx.find(L, 'post_attention_layernorm', 'text')
+      : idx.find(L, spec.delta?.streams ? 'mlp_hyper' : isPostNorm ? 'post_feedforward_layernorm' : 'post_attention_layernorm', 'text')
 
     const buildFfnBlockNode = (inNodeId: string): string => {
       if (isCurrentLayerMoe) {
@@ -1166,7 +1167,7 @@ export function buildGraph(
       shape_str: `[batch, seq, ${h}]`,
     })
 
-    const norm1Ts = idx.find(L, 'input_layernorm', 'text')
+    const norm1Ts = idx.find(L, spec.delta?.streams ? 'attn_hyper' : isPostNorm ? 'post_attention_layernorm' : 'input_layernorm', 'text')
     addNode(`l${L}_norm1`, `${normLabel} 1${isL3 ? ' Weight' : ''}`, 'norm', {
       component: 'text',
       layer: L,
@@ -1174,7 +1175,7 @@ export function buildGraph(
       in_dim: h,
       out_dim: h,
       shape_str: `[${h}]`,
-      ev: norm1Ts.length > 0 ? norm1Ts[0].name : 'model.layers.N.input_layernorm.weight',
+      ev: norm1Ts.length > 0 ? norm1Ts[0].name : isPostNorm ? 'model.layers.N.post_attention_layernorm.weight' : 'model.layers.N.input_layernorm.weight',
     })
 
     const attnInputId = isPostNorm ? `l${L}_in` : `l${L}_norm1`
@@ -1193,7 +1194,14 @@ export function buildGraph(
     const qkvFusedTs = idx.find(L, 'attention_qkv_fused', 'text')
 
     let attnOutNodeId: string
-    if (isCrossOnlyLayer) {
+    if (deltaAt(spec, L)) {
+      attnOutNodeId = `l${L}_linear_attn`
+      addNode(attnOutNodeId, 'Gated DeltaNet', 'attention_block', {
+        component: 'text', layer: L, ts: idx.find(L, 'linear_attn', 'text'), in_dim: h, out_dim: h,
+        ev: 'Depthwise convolution and recurrent state update',
+      })
+      addEdge(attnInputId, attnOutNodeId)
+    } else if (isCrossOnlyLayer) {
       const cqTs = idx.find(L, 'cross_q_proj', 'text')
       const ckTs = idx.find(L, 'cross_k_proj', 'text')
       const cvTs = idx.find(L, 'cross_v_proj', 'text')
@@ -1450,7 +1458,7 @@ export function buildGraph(
       addEdge(attnInputId, qkvId)
 
       let qkInId = qkvId
-      if (hasRope) {
+      if (usesRope(spec, L)) {
         addNode(`l${L}_rope_q`, 'RoPE (Q, K)', 'attention_op', {
           component: 'text',
           layer: L,
@@ -1506,13 +1514,14 @@ export function buildGraph(
       const ctxId = isL3 ? `l${L}_ctx` : `l${L}_attn_ctx`
       const oId = isL3 ? `l${L}_o_weight` : `l${L}_o_proj`
 
-      addNode(qId, isL3 ? 'q_proj.weight' : 'Q Projection (q_proj)', isL3 ? 'tensor' : 'linear', {
+      const queryWidth = qHeads * headDim * (spec.delta ? 2 : 1)
+      addNode(qId, isL3 ? 'q_proj.weight' : spec.delta ? 'Query + output gate' : 'Q Projection (q_proj)', isL3 ? 'tensor' : 'linear', {
         component: 'text',
         layer: L,
         ts: qTs,
         in_dim: h,
-        out_dim: qHeads * headDim,
-        shape_str: qTs[0]?.shape ? getShapeStr(qTs[0].shape) : `[${qHeads * headDim} × ${h}]`,
+        out_dim: queryWidth,
+        shape_str: qTs[0]?.shape ? getShapeStr(qTs[0].shape) : `[${queryWidth} × ${h}]`,
         ev: qTs.length > 0 ? `${qTs[0].name} (${qTs[0].dtype || '?'})` : 'Weight tensor',
       })
       addNode(kId, isL3 ? 'k_proj.weight' : 'K Projection (k_proj)', isL3 ? 'tensor' : 'linear', {
@@ -1562,7 +1571,7 @@ export function buildGraph(
         kAfterNode = `l${L}_k_norm`
       }
 
-      if (hasRope) {
+      if (usesRope(spec, L)) {
         addNode(`l${L}_rope_q`, isL3 ? 'RoPE (Query Positional)' : 'RoPE (Query)', 'attention_op', {
           component: 'text',
           layer: L,
@@ -1651,7 +1660,7 @@ export function buildGraph(
 
     const norm2Ts = isSandwich
       ? idx.find(L, 'pre_feedforward_layernorm', 'text')
-      : idx.find(L, 'post_attention_layernorm', 'text')
+      : idx.find(L, spec.delta?.streams ? 'mlp_hyper' : isPostNorm ? 'post_feedforward_layernorm' : 'post_attention_layernorm', 'text')
     addNode(`l${L}_norm2`, `${normLabel} 2${isL3 ? ' Weight' : ''}`, 'norm', {
       component: 'text',
       layer: L,

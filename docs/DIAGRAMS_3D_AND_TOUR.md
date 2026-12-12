@@ -6,6 +6,8 @@ This document explains how the interactive 3D tensor workspace (`Scene3DCanvas`)
 
 ## 1. Modular 3D Tensor Atlas (`frontend/src/visualization/diagram/atlas/`)
 
+Choose Qwen 4 and jump to Gated DeltaNet on text layer 2. The state block has one key-by-value matrix per value head. Switch to layer 3 and jump to Indexed GQA to see the query gate and grouped keys and values. The causal mask shows eligible positions. The configured budget limits retrieved tokens, and the actual selection depends on inference.
+
 Rather than hardcoding model branches inside the WebGL loop, the 3D builder uses 7 composable plugin registries (`plugins.ts`, `animators.ts`), with **built-ins registered lowest-priority first** (`builtins.ts`) so newest-registered matching plugins win:
 
 | Registry / File | Register Function | Purpose |
@@ -33,6 +35,18 @@ Rather than hardcoding model branches inside the WebGL loop, the 3D builder uses
   - Attention mask hatching (`MASK.causal`, `MASK.sliding`, `MASK.prefix`, `MASK.windowed`, `MASK.bidir`).
   - Dynamic animation uniforms: `uFill` (sweep progress), `uBandA` / `uBandB` (highlighted row/column operand bands), `uFocusCell` (hovered cell), and theme-synced `uBg` (`#0f172a` in dark mode, `STUDIO_BG` in light mode).
 - `Scene3DCanvas` subscribes to `themechange` and `[atlas, theme]` to update WebGL `clearColor`, background gradient textures, `uBg` uniforms, 3D text planes, and section subtitle pills cleanly without snapping the camera (`prevSpecRef.current !== spec`).
+
+### Explore shortcuts and depth cues
+
+Each section retains its block IDs. The numbered camera shortcuts fit their combined bounds and **Fit model** restores the complete scene. Sequential layers split at the first residual addition so attention and FFN can be inspected separately. On narrow canvases the shortcuts scroll horizontally along the bottom.
+
+The **Compact**, **Standard** and **Spread** controls change the physical thickness and separation of stacked projections and attention heads. They preserve tensor cells, semantic shapes and flow dependencies. Use **Spread** with the attention shortcut to inspect individual heads.
+
+`studioLighting.ts` caches rounded geometry by physical dimensions and bakes a 1024-pixel directional depth map when the layout, theme or WebGL context changes. The fragment shader samples neighboring depths for soft shadows and uses the camera direction for surface reflections. The translucent backdrop adds a blurred silhouette behind the assembly. It stays outside the picking list. The renderer releases the shadow target alongside the layout resources.
+
+Major grid markers soften when zoomed out. The dotted backdrop and section labels render in WebGL for PNG capture. The legend filters roles to the current scene.
+
+For post-norm layers the mixer and FFN consume the residual stream directly. The `norm_1` and `norm_2` steps rescale the branch outputs. NoPE layers omit the rotary step from both the timeline and the atlas.
 
 ### Camera Navigation, Orbit & Screen-Space Panning
 - Powered by Three.js `OrbitControls` with:

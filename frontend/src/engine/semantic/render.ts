@@ -1,3 +1,4 @@
+import { deltaAt, usesRope } from '../spec'
 import { renderTensorScene, type DiagramCamera } from './tensorScene'
 import { SVG, escapeHtml, fmtParams } from '../render/svg'
 import { accentFor, scopeId, stylesheet, pillTint } from '../render/tokens'
@@ -6,6 +7,9 @@ import type { ArchSpec } from '../spec'
 import type { DiagramLayout, LayoutedNode, WorkspaceState } from './types'
 
 function attnLines(s: ArchSpec, n: LayoutedNode): [string, string][][] {
+  if (n.kind === 'attention' && deltaAt(s, n.layerIndex ?? 0)) {
+    return [[['Gated DeltaNet', 'white']], [['Linear attention', 'accent-dark']]]
+  }
   if (n.kind === 'vision_attention' || n.is_causal === false) {
     if (n.kind === 'cross_attention') {
       return [[['Cross-Attention', 'white']], [['(Q_text · K,V_visᵀ)', 'accent-dark']]]
@@ -23,6 +27,7 @@ function attnLines(s: ArchSpec, n: LayoutedNode): [string, string][][] {
     return [[['Bidirectional', 'white']], [['Self-Attention', 'accent-dark']]]
   }
 
+  if (s.delta?.indexBudget) return [[['Indexed GQA', 'white']], [[`Budget ${s.delta.indexBudget}`, 'accent-dark']]]
   const k = s.attention.kind
   const layerType = s.layer_types?.[n.layerIndex ?? 0]
   const isSliding = Boolean(
@@ -330,7 +335,7 @@ export function renderSemanticDiagram(
     }
 
     // Left-side RoPE pill for pure LLM
-    if (spec.modality === 'llm' && spec.positional === 'rope' && attn) {
+    if (spec.modality === 'llm' && usesRope(spec, L) && attn) {
       const ropeCx = 145
       const ropeY = attn.y + attn.height / 2 - 26
       g.rect(ropeCx - 105, ropeY, 210, 52, 14, 'pill')

@@ -175,6 +175,39 @@ function visionInnerRules(prefix: string, stage: 'local' | 'global'): PatternRul
 
 // Ordered rules: First match wins. Specific rules MUST precede generic ones!
 const RULES: PatternRule[] = [
+  {
+    re: new RegExp(String.raw`^${TXT_LAYER_PRE}linear_attn\.(?:A_log|dt_bias|(?:conv1d|in_proj_(?:qkv|z|a|b)|norm|out_proj)\.weight)$`),
+    component: 'text', module: 'linear_attn', category: 'linear_attention', submodule: 'Gated DeltaNet',
+  },
+  {
+    re: new RegExp(String.raw`^${TXT_LAYER_PRE}self_attn\.indexer\.(?:index_qk_proj|[qk]_layernorm)\.weight$`),
+    component: 'text', module: 'qsa_indexer', category: 'attention_index', submodule: 'Sparse attention indexer',
+  },
+  {
+    re: new RegExp(String.raw`^${TXT_LAYER_PRE}ple\.(?:(?:conv1d|key_proj|value_proj|norm_(?:conv|key|query))\.weight|ple_embedding\.(?:layer_multipliers|ngram_heads_(?:offsets|vocab_sizes)|ngram_embedding\.shard_\d+\.weight))$`),
+    component: 'text', module: 'ple', category: 'ple', submodule: 'Per-layer n-gram embedding',
+  },
+  {
+    re: new RegExp(String.raw`^${TXT_LAYER_PRE}attn_hyper_connection\.(?:hc_norm|input_mix_weight_(?:up|down)|block_inject_weight)\.weight$`),
+    component: 'text', module: 'attn_hyper', category: 'hyper_connection', submodule: 'Attention hyper-connection',
+  },
+  {
+    re: new RegExp(String.raw`^${TXT_LAYER_PRE}mlp_hyper_connection\.(?:hc_norm|input_mix_weight_(?:up|down)|block_inject_weight)\.weight$`),
+    component: 'text', module: 'mlp_hyper', category: 'hyper_connection', submodule: 'MLP hyper-connection',
+  },
+  {
+    re: new RegExp(String.raw`^${TXT_LAYER_PRE}mlp\.shared_expert_gate\.weight$`),
+    component: 'text', module: 'shared_expert_gate', category: 'moe_shared', submodule: 'Shared expert router',
+  },
+  {
+    re: new RegExp(String.raw`^${TXT_PRE}hyper_connection_mixer\.(?:hc_norm|input_mix_weight_(?:up|down))\.weight$`),
+    component: 'text', module: 'hyper_mixer', category: 'hyper_connection', submodule: 'Final stream mixer',
+  },
+  {
+    re: new RegExp(String.raw`^mtp\.(?:(?:pre_fc_norm_|fc_)(?:embedding|hidden)\.weight|hyper_connection_mixer\.\w+\.weight|layers\.\d+\.(?:self_attn|mlp|attn_hyper_connection|mlp_hyper_connection)\.[\w.]+(?:\.weight|_proj))$`),
+    component: 'text', module: 'mtp', category: 'mtp', submodule: 'Multi-token prediction',
+  },
+
   // =========================================================================
   // A. Vision Embeddings & Pre/Post Norms
   // =========================================================================
@@ -770,7 +803,9 @@ const VISION_LOCAL_FALLBACK_RE = new RegExp(`^${VISION_BLOCK_LOCAL_PRE}`)
 const TXT_LAYER_FALLBACK_RE = new RegExp(`^${ANY_TEXT_LAYER_PRE}`)
 
 export function mapTensorDetailed(name: string): MappingResult {
-  for (const rule of RULES) {
+  // Check scales before broad expert rules can treat them as model parameters.
+  const scale = name.endsWith('.weight_scale') || name.includes('weight_scale_inv') || name.includes('.scales')
+  for (const rule of scale ? [] : RULES) {
     const m = rule.re.exec(name)
     if (m) {
       const groups = m.groups || {}
@@ -824,7 +859,7 @@ export function mapTensorDetailed(name: string): MappingResult {
     }
   }
 
-  if (name.includes('weight_scale_inv') || name.includes('.scales')) {
+  if (scale) {
     return {
       component,
       layer,

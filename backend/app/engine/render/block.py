@@ -372,7 +372,7 @@ def draw_tower(g: SVG, s: ArchSpec, accent: str, x_off: float = 0.0, title: bool
     if s.positional == "rope":
         rope_cx = outer_x - 5
         g.rect(rope_cx - 105, attn_y + attn_h / 2 - 26, 210, 52, r=14, cls="pill")
-        g.text(rope_cx, attn_y + attn_h / 2 + 8, "RoPE", size=22, anchor="middle")
+        g.text(rope_cx, attn_y + attn_h / 2 + 8, "RoPE / NoPE" if s.rope_layers and False in s.rope_layers else "RoPE", size=22, anchor="middle")
         g.arrow(rope_cx + 105, attn_y + attn_h / 2, cx - 157, attn_y + attn_h / 2)
 
     # curly brace + repeat count at the block's lower-left corner

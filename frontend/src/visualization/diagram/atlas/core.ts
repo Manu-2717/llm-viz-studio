@@ -22,9 +22,9 @@ export interface RoleStyle {
 }
 
 export const ATLAS_COLORS: Record<AtlasRole, RoleStyle> = {
-  weight: { base: '#7d8fe0', dark: '#5868c2', pos: '#e3e8ff', neg: '#1c2566', tag: '#3346ad', label: 'Weights (learned)' },
-  act: { base: '#5dc39d', dark: '#3d9f7c', pos: '#e2fbef', neg: '#0b3a2a', tag: '#17714f', label: 'Activations (per token)' },
-  agg: { base: '#ecb86a', dark: '#cf9038', pos: '#fff3da', neg: '#5f3305', tag: '#9a5a0b', label: 'Norm / Softmax' },
+  weight: { base: '#527bee', dark: '#2646a4', pos: '#e3e8ff', neg: '#1c2566', tag: '#3346ad', label: 'Weights (learned)' },
+  act: { base: '#23bf98', dark: '#067660', pos: '#e2fbef', neg: '#0b3a2a', tag: '#17714f', label: 'Activations (per token)' },
+  agg: { base: '#ffb447', dark: '#bf6a13', pos: '#fff3da', neg: '#5f3305', tag: '#9a5a0b', label: 'Norm / Softmax' },
   vision: { base: '#9d78df', dark: '#7a55c2', pos: '#f1eaff', neg: '#2b0f5c', tag: '#6337b3', label: 'Vision input' },
   adapter: { base: '#e36ea3', dark: '#c24a84', pos: '#ffe6f2', neg: '#540b30', tag: '#a22e66', label: 'Projector' },
   io: { base: '#a3b0c2', dark: '#748297', pos: '#f8fafc', neg: '#1e293b', tag: '#334155', label: 'Tokens / IO' },
@@ -142,6 +142,7 @@ export interface AtlasSection {
   id: string
   title: string
   subtitle: string
+  blockIds: string[]
   x: number
   top: number
   bottom: number
@@ -174,6 +175,7 @@ export interface AtlasOptions {
   routing?: FlowMoeRouting
   predictions?: FlowPrediction[]
   visionPredictions?: FlowPrediction[]
+  depth?: 'compact' | 'standard' | 'expanded'
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -181,7 +183,7 @@ export interface AtlasOptions {
  * ---------------------------------------------------------------------------------------------- */
 
 export const TOKEN_CELL = 1.3
-export const SHEET = 0.9
+export const SHEET = 2.4
 export const GAP_X = 3.4
 export const GAP_Y = 3.8
 

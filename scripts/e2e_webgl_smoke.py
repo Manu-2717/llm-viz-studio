@@ -17,6 +17,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "backend" / "tests" / "fixtures"
 
 MODEL_FIXTURES = {
+    "HuggingFaceTB/SmolLM3-3B": FIXTURES / "smollm3_3b.json",
     "Qwen/Qwen3-0.6B": FIXTURES / "qwen3_06b.json",
     "google/vit-base-patch16-224": FIXTURES / "vit_base.json",
     "Qwen/Qwen2.5-VL-7B-Instruct": FIXTURES / "qwen2_5_vl_7b.json",
@@ -169,6 +170,21 @@ def main() -> int:
             assert metrics["liveInTopRightCorner"], f"Watch Live Explanation should sit in top-right canvas corner: {metrics}"
             assert 0 < metrics["toolbarH"] < 60, f"Workspace toolbar should be a single row: {metrics}"
             assert metrics["canvasW"] > 300 and metrics["canvasH"] > 200, f"Invalid 3D canvas size: {metrics}"
+
+            # Check layer-specific position encoding and the section camera controls.
+            page.goto(f"{base_url}?model=HuggingFaceTB/SmolLM3-3B&view=3d&preset=3")
+            page.locator("#diagram-layer-select").select_option("3")
+            shortcuts = page.get_by_role("navigation", name="3D camera shortcuts")
+            attention = shortcuts.get_by_role("button", name="Layer 3 · Attention")
+            spacing = page.get_by_role("group", name="Tensor spacing")
+            for name in ("Compact", "Spread", "Standard"):
+                button = spacing.get_by_role("button", name=name)
+                button.click(timeout=10000)
+                assert button.get_attribute("aria-pressed") == "true"
+                assert page.locator(".scene3d-host canvas").count() == 1
+            attention.click(timeout=10000)
+            assert "NoPE" in attention.get_attribute("title")
+            shortcuts.get_by_role("button", name="Fit model").click()
 
             # 3. Load Qwen3-0.6B 3D Deep, start Live Explanation from top-right canvas CTA, step walkthrough, open Compare
             page.goto(f"{base_url}?model=Qwen/Qwen3-0.6B&view=3d&preset=3", wait_until="domcontentloaded")

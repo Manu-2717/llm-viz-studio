@@ -184,7 +184,7 @@ function drawTower(g: SVG, s: ArchSpec, xOff = 0, title = true): [number, { ffnP
   if (s.positional === 'rope') {
     const ropeCx = outerX - 5
     g.rect(ropeCx - 105, attnY + attnH / 2 - 26, 210, 52, 14, 'pill')
-    g.text(ropeCx, attnY + attnH / 2 + 8, 'RoPE', 22, '', 'middle')
+    g.text(ropeCx, attnY + attnH / 2 + 8, s.rope_layers?.includes(false) ? 'RoPE / NoPE' : 'RoPE', 22, '', 'middle')
     g.arrow(ropeCx + 105, attnY + attnH / 2, cx - 157, attnY + attnH / 2)
   }
 

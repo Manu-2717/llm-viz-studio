@@ -2,6 +2,18 @@ import { describe, it, expect } from 'vitest'
 import { mapTensor, mapTensorDetailed } from './graph/mapping'
 
 describe('Module Mapping Precedence and Recognition (Phase 2.2)', () => {
+  it('maps Qwen hybrid and auxiliary modules without counting FP8 scales as weights', () => {
+    const prefix = 'model.language_model.layers.2.'
+    for (const [name, module] of [
+      ['linear_attn.in_proj_qkv.weight', 'linear_attn'], ['linear_attn.A_log', 'linear_attn'],
+      ['attn_hyper_connection.hc_norm.weight', 'attn_hyper'], ['mlp_hyper_connection.block_inject_weight.weight', 'mlp_hyper'],
+      ['ple.ple_embedding.ngram_embedding.shard_127.weight', 'ple'], ['self_attn.indexer.index_qk_proj.weight', 'qsa_indexer'],
+      ['mlp.shared_expert_gate.weight', 'shared_expert_gate'], ['mlp.experts.3.gate_proj.weight_scale_inv', 'quant_scale'],
+      ['linear_attn.unrecognized.weight', 'unknown'],
+    ]) expect(mapTensorDetailed(prefix + name)).toMatchObject({ layer: 2, module })
+    expect(mapTensorDetailed('mtp.layers.0.self_attn.q_proj.weight')).toMatchObject({ layer: null, module: 'mtp' })
+  })
+
   it('maps embeddings and model-level components correctly', () => {
     expect(mapTensor('model.embed_tokens.weight')).toEqual([null, 'embedding', 'embedding', null, 'Token Embeddings'])
     expect(mapTensor('model.norm.weight')).toEqual([null, 'final_norm', 'norm', null, 'Final Normalization'])

@@ -1,4 +1,4 @@
-import { isLayerMoe, type ArchSpec } from '../../engine/spec'
+import { deltaAt, isLayerMoe, type ArchSpec } from '../../engine/spec'
 import type { FlowStage, VisionPatchGrid } from '../../engine/semantic/flowSimulation'
 import type { AtlasRole } from './scene3dModels'
 
@@ -53,6 +53,22 @@ export function narrateStage(stage: FlowStage, ctx: NarrationCtx): StageNarratio
   const layerChapter = `Layer ${ctx.layer} of ${L}`
   const vLayerChapter = `Vision layer ${ctx.visionLayer} of ${v?.num_layers ?? '?'}`
 
+  if (spec.delta?.streams && ['norm_1', 'norm_2'].includes(stage.id)) {
+    return { chapter: layerChapter, headline: stage.title, body: [
+      `This branch mixes ${spec.delta.streams} residual streams. Its output is gated back into the streams. The diagram groups them into one path.`,
+    ], legend: [] }
+  }
+  if (deltaAt(spec, ctx.layer) && (stage.id === 'attention' || stage.id.startsWith('delta_') || stage.id === 'o_proj')) {
+    return { chapter: layerChapter, headline: stage.title, body: [stage.subtitle,
+      'A short causal convolution mixes recent tokens. Each value head updates a fixed-size memory and reads it with the current query. This layer skips rotary embeddings and softmax.'],
+      legend: [{ role: 'agg', text: 'Recurrent state shared across token positions.' }] }
+  }
+  if (stage.id === 'attention' && spec.delta?.indexBudget) {
+    return { chapter: layerChapter, headline: 'Indexed grouped-query attention', body: [
+      `The indexer selects past context with a token budget of ${n(spec.delta.indexBudget)}. The diagram illustrates causal eligibility. Actual selections depend on the input and weights.`,
+    ], legend: [] }
+  }
+
   switch (stage.id) {
     case 'input_tokens':
       return {
@@ -83,7 +99,9 @@ export function narrateStage(stage: FlowStage, ctx: NarrationCtx): StageNarratio
           imgTok > 0
             ? `Result: a ${S} x ${n(H)} matrix: ${imgTok} columns are image tokens from the projector, ${T} are text tokens. This is the start of the residual stream, the "conveyor belt" every later layer reads from and adds to.`
             : `Result: a ${T} x ${n(H)} matrix, one column per token. This is the start of the residual stream, the main "conveyor belt" that every later layer reads from and adds to.`,
-          spec.positional === 'rope'
+          spec.rope_layers?.includes(false)
+            ? 'Only some layers rotate queries and keys. NoPE layers skip this rotation.'
+            : spec.positional === 'rope'
             ? 'Position is not added here; this model encodes position later by rotating queries and keys (RoPE).'
             : spec.positional === 'learned'
               ? 'A learned position vector is added to each column so the model knows the token order.'
@@ -136,6 +154,14 @@ export function narrateStage(stage: FlowStage, ctx: NarrationCtx): StageNarratio
     case 'vision_norm_2':
     case 'norm_2': {
       const isVision = stage.id.startsWith('vision')
+      if (!isVision && spec.norm_mode === 'post') {
+        return {
+          chapter: layerChapter,
+          headline: stage.id === 'norm_1' ? 'Normalize the attention output' : 'Normalize the MLP output',
+          body: ['Rescale each token vector before adding this branch back to the residual stream. The skip connection carries the original input unchanged.'],
+          legend: [{ role: 'agg', text: 'Amber block showing the normalized branch output.' }],
+        }
+      }
       const which = stage.id.endsWith('2') ? 'MLP' : 'attention'
       return {
         chapter: isVision ? vLayerChapter : layerChapter,
@@ -178,7 +204,7 @@ export function narrateStage(stage: FlowStage, ctx: NarrationCtx): StageNarratio
         chapter: isV ? vLayerChapter : layerChapter,
         headline: 'Make queries, keys and values',
         body: [
-          `Three learned matrices turn every normalized token into a Query ("what am I looking for?"), a Key ("what do I contain?") and a Value ("what will I share?"), each ${d} numbers per head.`,
+          `Three learned matrices turn each token into a Query ("what am I looking for?"), a Key ("what do I contain?") and a Value ("what will I share?"), each ${d} numbers per head.`,
           'Each output number is a dot product: one row of the weight matrix times one token column. Watch the highlighted row and column meet at the glowing cell.',
           kv < heads ? `Grouped-query attention: ${heads} query heads share only ${kv} key/value heads, which shrinks the KV cache ${Math.round(heads / Math.max(1, kv))}x.` : `Every one of the ${heads} heads has its own keys and values.`,
         ],
@@ -193,7 +219,9 @@ export function narrateStage(stage: FlowStage, ctx: NarrationCtx): StageNarratio
       return {
         chapter: stage.id.startsWith('vision') ? vLayerChapter : layerChapter,
         headline: 'Normalize queries and keys',
-        body: ['Q and K vectors are RMS-normalized per head before the dot product. This stops attention scores from blowing up during training.'],
+        body: [stage.id === 'qk_norm' && spec.attention.qk_norm_per_head === false
+          ? 'RMSNorm rescales each entire query and key projection before it is split into heads.'
+          : 'Each head normalizes its queries and keys before computing attention scores.'],
         legend: [{ role: 'act', text: 'The Q and K blocks being rescaled.' }],
       }
     case 'rope':
@@ -466,7 +494,7 @@ export function narrateStage(stage: FlowStage, ctx: NarrationCtx): StageNarratio
             ? `First, ${count} ${word}${count === 1 ? '' : 's'} before the one we opened`
             : `Repeat for the remaining ${count} ${word}${count === 1 ? '' : 's'}`,
         body: [
-          `${count === 1 ? `${word[0].toUpperCase()}${word.slice(1)} ${from} does` : `Each of ${word}s ${from}-${to} does`} exactly what ${word} ${opened} just showed: normalize, attend, add; normalize, MLP, add. Same shapes, but every layer has its own weights.`,
+          `The residual stream connects these layers to ${word} ${opened}. Each layer uses its own weights.`,
           ...facts,
           'Watch the residual stream pass down the stack one layer at a time. Early layers tend to handle local patterns; later layers build more abstract features.',
         ],

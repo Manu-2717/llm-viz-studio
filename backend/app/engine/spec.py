@@ -9,6 +9,12 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+QWEN_HYBRID_TYPES = (
+    "qwen3_5", "qwen3_5_moe", "qwen4_moe",
+    "qwen3_5_vision", "qwen3_5_moe_vision", "qwen4_moe_vision",
+)
+QWEN_VL_TYPES = ("qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", *QWEN_HYBRID_TYPES)
+
 # model_types that apply RMSNorm to Q/K heads (note: qwen2 / qwen2.5 do NOT use QK-norm)
 QK_NORM_MODEL_TYPES = {
     "qwen3",
@@ -16,15 +22,17 @@ QK_NORM_MODEL_TYPES = {
     "qwen4_moe",
     "qwen4_moe_text",
     "qwen3_next",
+    "qwen3_5", "qwen3_5_text", "qwen3_5_moe", "qwen3_5_moe_text",
     "qwen3_vl",
     "qwen3_vl_moe",
     "qwen3_vl_text",
     "qwen3_vl_moe_text",
     "olmo2",
+    "olmo3",
     "gemma3",
     "gemma3_text",
 }
-POST_NORM_MODEL_TYPES = {"olmo2"}  # norm applied to sublayer output, before the residual add
+POST_NORM_MODEL_TYPES = {"olmo2", "olmo3"}  # norm applied to sublayer output, before the residual add
 SANDWICH_NORM_MODEL_TYPES = {"gemma2", "gemma3", "gemma3_text"}
 
 VISION_MODEL_TYPES = {
@@ -211,7 +219,34 @@ class FusionSpec(BaseModel):
     image_token_index: int | None = None
 
 
+class DeltaSpec(BaseModel):
+    keyHeads: int
+    valueHeads: int
+    keyDim: int
+    valueDim: int
+    kernel: int
+    streams: int | None = None
+    indexBudget: int | None = None
+    pleLayers: list[int] = []
+
+    def params(self, h: int) -> int:
+        v = self.valueHeads * self.valueDim
+        qkv = 2 * self.keyHeads * self.keyDim + v
+        return h * (qkv + 2 * v + 2 * self.valueHeads) + self.kernel * qkv + 2 * self.valueHeads + self.valueDim
+
+
+def _delta_spec(cfg: dict, model_type: str) -> DeltaSpec | None:
+    if model_type.removesuffix("_text") not in ("qwen4_moe", "qwen3_5", "qwen3_5_moe"):
+        return None
+    dims = [cfg.get("linear_" + key) for key in ("num_key_heads", "num_value_heads", "key_head_dim", "value_head_dim", "conv_kernel_dim")]
+    if not all(type(x) is int and x > 0 for x in dims):
+        return None
+    return DeltaSpec(keyHeads=dims[0], valueHeads=dims[1], keyDim=dims[2], valueDim=dims[3], kernel=dims[4],
+                     streams=cfg.get("hc_count"), indexBudget=cfg.get("indexer_budget"), pleLayers=cfg.get("ple_layer_ids") or [])
+
+
 class ArchSpec(BaseModel):
+    delta: DeltaSpec | None = None
     name: str
     model_type: str
     architecture: str
@@ -227,6 +262,8 @@ class ArchSpec(BaseModel):
     moe: MoE | None = None
     norm_type: str  # rmsnorm | layernorm
     norm_mode: str = "pre"  # pre | post (olmo2) | sandwich (gemma)
+    layer_types: list[str] | None = None
+    rope_layers: list[bool] | None = None
     positional: str  # rope | learned | alibi | nope | learned_abs | rope_2d | gated_tile_learned
     rope_theta: float | None = None
     hybrid_note: str | None = None  # linear-attention / SSM / conv mixer summary
@@ -392,8 +429,8 @@ def _parse_vision_spec(raw_cfg: dict, outer_mt: str, outer_arch: str, is_vlm: bo
     elif vcfg.get("use_cls_token") is not None:
         has_cls = bool(vcfg["use_cls_token"])
     elif (
-        v_mt in ("siglip_vision_model", "siglip2_vision_model", "siglip", "siglip2", "qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen4_moe", "qwen4_moe_vision", "pixtral")
-        or outer_mt in ("siglip", "siglip2", "paligemma", "gemma3", "qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen4_moe", "pixtral", "mistral3")
+        v_mt in ("siglip_vision_model", "siglip2_vision_model", "siglip", "siglip2", *QWEN_VL_TYPES, "pixtral")
+        or outer_mt in ("siglip", "siglip2", "paligemma", "gemma3", *QWEN_VL_TYPES, "pixtral", "mistral3")
     ):
         has_cls = False
     else:
@@ -404,12 +441,8 @@ def _parse_vision_spec(raw_cfg: dict, outer_mt: str, outer_arch: str, is_vlm: bo
         (1 if has_cls else 0) + reg_tokens + num_patches if num_patches is not None else None
     )
 
-    if v_mt in ("qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen4_moe", "qwen4_moe_vision", "pixtral") or outer_mt in (
-        "qwen2_vl",
-        "qwen2_5_vl",
-        "qwen3_vl",
-        "qwen3_vl_moe",
-        "qwen4_moe",
+    if v_mt in (*QWEN_VL_TYPES, "pixtral") or outer_mt in (
+        *QWEN_VL_TYPES,
         "pixtral",
         "mistral3",
     ):
@@ -424,7 +457,7 @@ def _parse_vision_spec(raw_cfg: dict, outer_mt: str, outer_arch: str, is_vlm: bo
         if (
             vcfg.get("use_swiglu_ffn") is True
             or v_mt == "pixtral"
-            or (v_mt in ("qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen4_moe", "qwen4_moe_vision") and vcfg.get("hidden_act") == "silu")
+            or (v_mt in ("qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", *QWEN_HYBRID_TYPES) and vcfg.get("hidden_act") == "silu")
         )
         else "mlp"
     )
@@ -438,9 +471,12 @@ def _parse_vision_spec(raw_cfg: dict, outer_mt: str, outer_arch: str, is_vlm: bo
         )
     )
 
-    if vcfg.get("norm_type") == "rmsnorm" or (
-        v_mt in ("qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen4_moe", "qwen4_moe_vision", "pixtral")
-        or outer_mt in ("qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen4_moe", "pixtral", "mistral3")
+    hybrid = outer_mt in QWEN_HYBRID_TYPES or v_mt in QWEN_HYBRID_TYPES
+    if hybrid:
+        norm_type = "layernorm"
+    elif vcfg.get("norm_type") == "rmsnorm" or (
+        v_mt in (*QWEN_VL_TYPES, "pixtral")
+        or outer_mt in (*QWEN_VL_TYPES, "pixtral", "mistral3")
         or ("rms_norm_eps" in vcfg and "layer_norm_eps" not in vcfg and "layer_norm_epsilon" not in vcfg)
     ):
         norm_type = "rmsnorm"
@@ -448,7 +484,7 @@ def _parse_vision_spec(raw_cfg: dict, outer_mt: str, outer_arch: str, is_vlm: bo
         norm_type = "layernorm"
 
     pre_norm = v_mt in ("clip_vision_model", "clip", "pixtral") or outer_mt in ("clip", "pixtral", "mistral3")
-    post_norm = v_mt not in (
+    post_norm = not hybrid and v_mt not in (
         "pixtral",
         "qwen3_vl",
         "qwen3_vl_moe",
@@ -471,8 +507,8 @@ def _parse_vision_spec(raw_cfg: dict, outer_mt: str, outer_arch: str, is_vlm: bo
         attn_mode = "bidirectional"
 
     qkv_fused = bool(
-        v_mt in ("qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen4_moe", "qwen4_moe_vision", "intern_vit_6b", "internvl_vision")
-        or outer_mt in ("qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen4_moe", "internvl_chat", "internvl")
+        v_mt in (*QWEN_VL_TYPES, "intern_vit_6b", "internvl_vision")
+        or outer_mt in (*QWEN_VL_TYPES, "internvl_chat", "internvl")
     )
     qk_norm = bool(vcfg.get("qk_normalization") or vcfg.get("qk_norm"))
     attn_bias = bool(vcfg.get("qkv_bias", vcfg.get("attention_bias", v_mt != "pixtral")))
@@ -550,7 +586,7 @@ def _parse_vision_spec(raw_cfg: dict, outer_mt: str, outer_arch: str, is_vlm: bo
 def _parse_projector_spec(raw_cfg: dict, vision: VisionSpec, text_hidden: int, outer_mt: str) -> ProjectorSpec:
     vcfg = raw_cfg.get("vision_config") if isinstance(raw_cfg.get("vision_config"), dict) else {}
 
-    if outer_mt in ("qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen4_moe"):
+    if outer_mt in QWEN_VL_TYPES:
         merge = int(_get(vcfg, "spatial_merge_size", default=_get(raw_cfg, "spatial_merge_size", default=2)))
         in_dim = vision.hidden_size * (merge ** 2)
         out_dim = int(_get(vcfg, "out_hidden_size", default=text_hidden))
@@ -697,14 +733,26 @@ def _parse_fusion_spec(raw_cfg: dict, text_raw: dict, outer_mt: str) -> FusionSp
             image_token_bidirectional=False,
             image_token_index=_get(raw_cfg, "image_token_index", "image_token_id"),
         )
-    rope_scaling = text_raw.get("rope_scaling") if isinstance(text_raw.get("rope_scaling"), dict) else {}
+    rope_scaling = text_raw.get("rope_parameters") or text_raw.get("rope_scaling") or {}
     return FusionSpec(
         strategy="token_concat",
         cross_attention_layers=[],
         image_token_bidirectional=(outer_mt == "gemma3"),
-        mrope_section=rope_scaling.get("mrope_section"),
+        mrope_section=rope_scaling.get("mrope_section") if isinstance(rope_scaling, dict) else None,
         image_token_index=_get(raw_cfg, "image_token_index", "image_token_id"),
     )
+
+
+def _smol_rope_layers(cfg: dict, layers: int) -> list[bool] | None:
+    flags = cfg.get("no_rope_layers")
+    if flags is not None:
+        if isinstance(flags, list) and len(flags) == layers and all(x in (0, 1) for x in flags):
+            return list(map(bool, flags))
+        return None
+    interval = cfg.get("no_rope_layer_interval")
+    if type(interval) is int and interval > 0:
+        return [(i + 1) % interval != 0 for i in range(layers)]
+    return None
 
 
 def _parse_text_spec(
@@ -798,7 +846,7 @@ def _parse_text_spec(
         or model_type in QK_NORM_MODEL_TYPES
         or outer_mt in QK_NORM_MODEL_TYPES
     )
-    qk_norm_per_head = model_type != "olmo2"
+    qk_norm_per_head = model_type not in POST_NORM_MODEL_TYPES
 
     # Qwen2 / Qwen2.5 / Qwen2-VL / Qwen2.5-VL have bias on Q/K/V projections only (not O_proj)
     if model_type in ("qwen2", "qwen2_vl", "qwen2_5_vl") or outer_mt in ("qwen2", "qwen2_vl", "qwen2_5_vl"):
@@ -854,6 +902,8 @@ def _parse_text_spec(
         )
 
     theta = _get(cfg, "rope_theta", "rotary_emb_base", "rope_embedding_base")
+    if theta is None and isinstance(cfg.get("rope_parameters"), dict):
+        theta = cfg["rope_parameters"].get("rope_theta")
     if cfg.get("alibi"):
         positional = "alibi"
     elif theta is not None:
@@ -905,6 +955,9 @@ def _parse_text_spec(
         norm_type=norm_type,
         norm_mode=norm_mode,
         positional=positional,
+        delta=_delta_spec(cfg, model_type),
+        layer_types=cfg.get("layer_types") if isinstance(cfg.get("layer_types"), list) else None,
+        rope_layers=_smol_rope_layers(cfg, layers) if model_type == "smollm3" else None,
         rope_theta=theta,
         hybrid_note=_hybrid_note(cfg, layers),
         parallel_block=bool(cfg.get("parallel_attn")),
@@ -1074,9 +1127,11 @@ def _estimate_params(s: ArchSpec) -> None:
     norms_per_layer = norms_per_block * norm_mult * h
     final_norm = norm_mult * h
 
-    attn = _attn_params(s)
+    full = _attn_params(s) + (h * s.attention.num_heads * s.attention.head_dim if s.delta else 0)
+    types = s.layer_types or []
     total = active = 0
     for layer in range(s.num_layers):
+        attn = s.delta.params(h) if s.delta and layer < len(types) and types[layer] == "linear_attention" else full
         total += attn + norms_per_layer
         active += attn + norms_per_layer
         if s.moe and _is_moe_layer(s.moe, layer):
@@ -1106,4 +1161,5 @@ def _estimate_params(s: ArchSpec) -> None:
         per_layer = a.mla.kv_lora_rank + a.mla.qk_rope_head_dim
     else:
         per_layer = 2 * a.num_kv_heads * a.head_dim
-    s.kv_cache_per_token_bytes = 2 * s.num_layers * per_layer
+    recurrent = types.count("linear_attention") if s.delta else 0
+    s.kv_cache_per_token_bytes = 2 * (s.num_layers - recurrent) * per_layer
