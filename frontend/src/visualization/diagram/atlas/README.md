@@ -6,6 +6,8 @@ Use `b.section` with the IDs of the blocks a camera shortcut should frame. The l
 
 Set `AtlasOptions.depth` to `compact`, `standard` (default), or `expanded`. The atlas applies this choice before computing camera bounds. Plugins should supply the original z coordinates and physical depths, with logical cell counts independent of spacing.
 
+The `gated-delta` mixer consumes the shared steps in `engine/semantic/delta.ts`. Keep the state block independent of sequence length and reuse the common output projection. The text layer selector resolves the mixer before layout.
+
 ## Unified Plugin System
 
 All architecture-building **and** 3D animation logic lives in pluggable registries (`plugins.ts`, `animators.ts`, `builtins.ts`):

@@ -84,6 +84,15 @@ _PATTERNS: list[tuple[re.Pattern, str, str, str, str | None]] = [
     (re.compile(r"^(?:(?:model\.)?language_model\.(?:model\.)?|model\.)norm\.weight$"), "text", "final_norm", "norm", None),
     (re.compile(r"^(?:transformer\.)?ln_f\.(?:weight|bias)$"), "text", "final_norm", "norm", None),
 
+    (re.compile(r"^" + _TXT_PRE + r"layers\.(?P<layer>\d+)\.linear_attn\.(?:A_log|dt_bias|(?:conv1d|in_proj_(?:qkv|z|a|b)|norm|out_proj)\.weight)$"), "text", "linear_attn", "linear_attention", None),
+    (re.compile(r"^" + _TXT_PRE + r"layers\.(?P<layer>\d+)\.self_attn\.indexer\.(?:index_qk_proj|[qk]_layernorm)\.weight$"), "text", "qsa_indexer", "attention_index", None),
+    (re.compile(r"^" + _TXT_PRE + r"layers\.(?P<layer>\d+)\.ple\.(?:(?:conv1d|key_proj|value_proj|norm_(?:conv|key|query))\.weight|ple_embedding\.(?:layer_multipliers|ngram_heads_(?:offsets|vocab_sizes)|ngram_embedding\.shard_\d+\.weight))$"), "text", "ple", "ple", None),
+    (re.compile(r"^" + _TXT_PRE + r"layers\.(?P<layer>\d+)\.attn_hyper_connection\.(?:hc_norm|input_mix_weight_(?:up|down)|block_inject_weight)\.weight$"), "text", "attn_hyper", "hyper_connection", None),
+    (re.compile(r"^" + _TXT_PRE + r"layers\.(?P<layer>\d+)\.mlp_hyper_connection\.(?:hc_norm|input_mix_weight_(?:up|down)|block_inject_weight)\.weight$"), "text", "mlp_hyper", "hyper_connection", None),
+    (re.compile(r"^" + _TXT_PRE + r"layers\.(?P<layer>\d+)\.mlp\.shared_expert_gate\.weight$"), "text", "shared_expert_gate", "moe_shared", None),
+    (re.compile(r"^" + _TXT_PRE + r"hyper_connection_mixer\.(?:hc_norm|input_mix_weight_(?:up|down))\.weight$"), "text", "hyper_mixer", "hyper_connection", None),
+    (re.compile(r"^mtp\.(?:(?:pre_fc_norm_|fc_)(?:embedding|hidden)\.weight|hyper_connection_mixer\.\w+\.weight|layers\.\d+\.(?:self_attn|mlp|attn_hyper_connection|mlp_hyper_connection)\.[\w.]+(?:\.weight|_proj))$"), "text", "mtp", "mtp", None),
+
     # Cross-attention (Mllama)
     (re.compile(r"^" + _TXT_PRE + r"layers\.(?P<layer>\d+)\.cross_attn\.q_proj\.(?:weight|bias)$"), "text", "cross_q_proj", "cross_attention", None),
     (re.compile(r"^" + _TXT_PRE + r"layers\.(?P<layer>\d+)\.cross_attn\.k_proj\.(?:weight|bias)$"), "text", "cross_k_proj", "cross_attention", None),
@@ -113,7 +122,7 @@ _PATTERNS: list[tuple[re.Pattern, str, str, str, str | None]] = [
     (re.compile(r"^" + _TXT_PRE + r"layers\.(?P<layer>\d+)\.mlp\.(gate|up|down)_proj\.(?:weight|bias)$"), "text", "mlp", "mlp", None),
     (re.compile(r"^" + _TXT_PRE + r"layers\.(?P<layer>\d+)\.mlp\.gate_up_proj\.(?:weight|bias)$"), "text", "mlp_gate_up_fused", "mlp", None),
     (re.compile(r"^" + _TXT_PRE + r"layers\.(?P<layer>\d+)\.mlp\.experts\.(?P<expert>\d+)\.(gate|up|down)_proj\.(?:weight|bias)$"), "text", "expert", "moe_expert", None),
-    (re.compile(r"^" + _TXT_PRE + r"layers\.(?P<layer>\d+)\.mlp\.shared_experts\.(gate|up|down)_proj\.(?:weight|bias)$"), "text", "shared_expert", "moe_shared", None),
+    (re.compile(r"^" + _TXT_PRE + r"layers\.(?P<layer>\d+)\.mlp\.shared_experts?\.(gate|up|down)_proj\.(?:weight|bias)$"), "text", "shared_expert", "moe_shared", None),
     (re.compile(r"^" + _TXT_PRE + r"layers\.(?P<layer>\d+)\.mlp\.(gate|router)\.(?:weight|bias)$"), "text", "router", "moe_router", None),
     (re.compile(r"^" + _TXT_PRE + r"layers\.(?P<layer>\d+)\.mlp\.experts\.gate_up_proj.*"), "text", "expert_gate_up_fused", "moe_expert", None),
     (re.compile(r"^" + _TXT_PRE + r"layers\.(?P<layer>\d+)\.mlp\.experts\.down_proj.*"), "text", "expert_down", "moe_expert", None),
@@ -154,7 +163,7 @@ def _fallback_location(name: str) -> tuple[str, int | None, str | None]:
 
 def map_tensor_full(name: str) -> tuple[str, int | None, str, str, int | None, str | None]:
     """Returns (component, layer:int|None, module, category, expert:int|None, vision_stage)."""
-    if "weight_scale_inv" in name:
+    if "weight_scale_inv" in name or name.endswith(".weight_scale"):
         comp, layer, vstage = _fallback_location(name)
         return comp, layer, "quant_scale", "quant_scale", None, vstage
 

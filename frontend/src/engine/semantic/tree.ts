@@ -1,4 +1,5 @@
-import { usesRope } from '../spec'
+import { deltaSteps } from './delta'
+import { deltaAt, deltaParams, usesRope } from '../spec'
 import type { ArchSpec, FusionSpec, ProjectorSpec, VisionSpec, ParamSource } from '../spec'
 import { isLayerMoe } from '../spec'
 import type { ModelComponent, TensorInfo, TensorRef } from '../../graph/types'
@@ -134,6 +135,28 @@ function buildTextAttentionNode(
     spec.modality === 'vlm' &&
     spec.fusion?.strategy === 'cross_attention' &&
     spec.fusion.cross_attention_layers.includes(L)
+
+  const delta = deltaAt(spec, L)
+  if (delta) {
+    const ts = findAny(idx, L, 'linear_attn', 'text')
+    const children = deltaSteps(delta, h).map((step): SemanticNode => {
+      const weights = ts.filter(t => step.weights.test(t.name))
+      return {
+        id: `layer_${L}_${step.id}`, kind: 'attention_internals', label: step.title,
+        sublabel: step.subtitle, description: step.formula, layerIndex: L, component: 'text',
+        is_expandable: false, default_detail_level: 2, tensors: weights.map(tref),
+        ...resolveParamInfo(weights, null),
+      }
+    })
+    return {
+      id: `layer_${L}_attention`, kind: 'attention', label: 'Gated DeltaNet',
+      sublabel: `${delta.keyHeads} key heads · ${delta.valueHeads} value heads`,
+      component: 'text', layerIndex: L, is_causal: true, is_expandable: true,
+      default_detail_level: 1, children, tensors: ts.map(tref), ...resolveParamInfo(ts, deltaParams(delta, h)),
+      description: 'Updates a recurrent state for each value head using a causal convolution and learned gates.',
+      evidence: ts[0]?.name ?? `layer_types[${L}] = linear_attention`,
+    }
+  }
 
   // Cross-Attention Layer (Llama-3.2-Vision / Mllama)
   if (isCrossLayer) {
@@ -553,6 +576,7 @@ function buildTextAttentionNode(
       oInDim * h
   } else {
     const qDim = qHeads * headDim
+    const qWidth = spec.delta ? qDim * 2 : qDim
     const kvDim = kvHeads * headDim
     const useFusedQkv = Boolean(spec.attention?.qkv_fused || (qkvFusedTs.length > 0 && qTs.length === 0))
 
@@ -586,16 +610,16 @@ function buildTextAttentionNode(
         {
           id: `layer_${L}_q_proj`,
           kind: 'q_proj',
-          label: 'Query Projection (q_proj)',
-          sublabel: `${h} → ${qDim} (${qHeads} heads × ${headDim})`,
+          label: spec.delta ? 'Query + output gate' : 'Query Projection (q_proj)',
+          sublabel: spec.delta ? `${h} → 2 × ${qDim}` : `${h} → ${qDim} (${qHeads} heads × ${headDim})`,
           badge: 'LINEAR',
           layerIndex: L,
           component: 'text',
           tensors: qTs.map(tref),
-          ...resolveParamInfo(qTs, h * qDim + qBias),
+          ...resolveParamInfo(qTs, h * qWidth + qBias),
           in_dim: h,
-          out_dim: qDim,
-          shape_str: linearShapeStr(qTs, h, qDim),
+          out_dim: qWidth,
+          shape_str: linearShapeStr(qTs, h, qWidth),
           dtype: qTs[0]?.dtype || null,
           is_expandable: true,
           default_detail_level: 2,
@@ -785,14 +809,14 @@ function buildTextAttentionNode(
     })
 
     attnEstParams =
-      h * qDim +
+      h * qWidth +
       2 * h * kvDim +
       qDim * h +
       (spec.attention?.attention_bias ? qDim + 2 * kvDim + oBias : 0) +
       (hasQkNorm ? (spec.attention?.qk_norm_per_head !== false ? 2 * headDim : qDim + kvDim) : 0)
   }
 
-  const attnKindLabel = isMLA
+  const attnKindLabel = spec.delta?.indexBudget ? 'Indexed grouped-query attention' : isMLA
     ? 'Multi-head Latent Attention'
     : spec.attention?.kind === 'GQA'
       ? 'Masked grouped-query attention'
@@ -807,7 +831,7 @@ function buildTextAttentionNode(
       : layerTypeTag === 'sliding_attention' && spec.attention.sliding_window
         ? ` · Sliding ${spec.attention.sliding_window}`
         : layerTypeTag === 'full_attention'
-          ? ' · Full Global'
+          ? spec.delta?.indexBudget ? ` · Index budget ${spec.delta.indexBudget}` : ' · Full Global'
           : ''
 
   return {
@@ -1271,8 +1295,8 @@ function buildTextDecoderNodes(
 
   // 2. Active Text Layer Block
   const normLabelBase = spec.norm_type === 'layernorm' ? 'LayerNorm' : 'RMSNorm'
-  const norm1Ts = findAny(idx, L, 'input_layernorm', 'text')
-  const norm2Ts = findAny(idx, L, 'post_attention_layernorm', 'text')
+  const norm1Ts = findAny(idx, L, spec.delta?.streams ? 'attn_hyper' : 'input_layernorm', 'text')
+  const norm2Ts = findAny(idx, L, spec.delta?.streams ? 'mlp_hyper' : 'post_attention_layernorm', 'text')
   const preFfnNormTs = findAny(idx, L, 'pre_feedforward_layernorm', 'text')
   const postFfnNormTs = findAny(idx, L, 'post_feedforward_layernorm', 'text')
 
@@ -1441,6 +1465,16 @@ function buildTextDecoderNodes(
       fallbackEvidence: isGpt2 ? `transformer.h.${L}.ln_2.weight` : `model.layers.${L}.post_attention_layernorm.weight`,
       description: 'Normalizes activations before the feed-forward or Mixture-of-Experts block.',
     })
+    if (spec.delta?.streams) {
+      for (const [i, node] of [norm1, norm2].entries()) {
+        node.label = i === 0 ? 'Attention hyper-connection' : 'MLP hyper-connection'
+        node.sublabel = `${spec.delta.streams} residual streams`
+        node.description = 'Normalizes and mixes residual streams before the branch, then gates its contribution back into each stream.'
+        node.evidence = node.tensors?.[0]?.name ?? 'hc_count'
+        node.shape_str = null
+        Object.assign(node, resolveParamInfo(i === 0 ? norm1Ts : norm2Ts, null))
+      }
+    }
     blockChildren.push(norm1, attnNode, res1Node, norm2, ffnNode, res2Node)
   }
 

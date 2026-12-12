@@ -13,6 +13,8 @@ import { buildModelAtlas, registerFlowAnimator, resolveFlowAnimator, type AtlasL
 import { MASK } from './core'
 import { listPlugins, registerMixer, registerProjector, registerVision } from './plugins'
 import { buildTokenMixer } from './parts/tokenMixer'
+import qwen4 from '../../../../../backend/tests/fixtures/qwen4_35b_a3b.json'
+import qwen35 from '../../../../../backend/tests/fixtures/qwen35_08b.json'
 import olmo3 from '../../../../../backend/tests/fixtures/olmo3_7b.json'
 import smollm3 from '../../../../../backend/tests/fixtures/smollm3_3b.json'
 import qwen3 from './__fixtures__/Qwen_Qwen3-0.6B.json'
@@ -27,6 +29,8 @@ import gemma2 from './__fixtures__/unsloth_gemma-2-2b.json'
 import llava from './__fixtures__/llava-hf_llava-1.5-7b-hf.json'
 
 const FIXTURES: Record<string, Record<string, unknown>> = {
+  'Qwen/Qwen4-35B-A3B': qwen4,
+  'Qwen/Qwen3.5-0.8B': qwen35,
   'allenai/Olmo-3-7B-Instruct': olmo3,
   'HuggingFaceTB/SmolLM3-3B': smollm3,
   'Qwen/Qwen3-0.6B': qwen3,
@@ -133,6 +137,26 @@ describe('3D tensor spacing', () => {
 })
 
 describe('architecture accuracy', () => {
+  for (const [model, heads, kv] of [['Qwen/Qwen4-35B-A3B', 32, 20480], ['Qwen/Qwen3.5-0.8B', 16, 12288]] as const) {
+    it(`${model} switches between recurrent state and M-RoPE attention`, () => {
+      const s = spec(model)
+      expect(s.vision).toMatchObject({ norm_type: 'layernorm', has_cls_token: false, post_norm: false })
+      expect(s.projector?.kind).toBe('qwen_spatial_merger')
+      expect(s.fusion?.mrope_section).toEqual([11, 11, 10])
+      expect(s.rope_theta).toBe(10000000)
+      expect(s.kv_cache_per_token_bytes).toBe(kv)
+      const linear = build(s, 3, 2)
+      expect(linear.atlas.blockById.get('tL2_delta_state')).toMatchObject({ cx: 128, cy: 128, cz: heads })
+      expect(linear.atlas.blockById.has('tL2_h0_scores')).toBe(false)
+      expect(linear.timeline.some(x => x.id === 'rope' || x.id === 'attn_scores_softmax')).toBe(false)
+      expect(linear.timeline.find(x => x.id === 'attention')?.attentionMatrix).toBeUndefined()
+      const full = build(s, 3, 3)
+      expect(full.atlas.blockById.has('tL3_h0_scores')).toBe(true)
+      expect(full.timeline.find(x => x.id === 'rope')?.title).toContain('M-RoPE')
+      expect(full.timeline.some(x => x.id.startsWith('delta_'))).toBe(false)
+    })
+  }
+
   it('OLMo 3 normalizes branch outputs and switches to global attention on layer 3', () => {
     const s = parseConfig(olmo3, 'olmo3')
     expect(s.norm_mode).toBe('post')

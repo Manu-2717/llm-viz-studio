@@ -31,6 +31,9 @@ export const EXAMPLES: CuratedExample[] = [
   { label: 'SigLIP-400M (No CLS + MAP)', id: 'google/siglip-so400m-patch14-384', category: 'vision', tag: 'Vision' },
   { label: 'DINOv2 + Registers', id: 'facebook/dinov2-with-registers-base', category: 'vision', tag: 'Vision' },
   // Vision-Language Models (VLMs)
+  { label: 'Qwen 4 (35B-A3B)', id: 'Qwen/Qwen4-35B-A3B', category: 'vlm', tag: 'VLM' },
+  { label: 'Qwen 4 (35B-A3B FP8)', id: 'Qwen/Qwen4-35B-A3B-FP8', category: 'vlm', tag: 'VLM' },
+  { label: 'Qwen 3.5 (0.8B)', id: 'Qwen/Qwen3.5-0.8B', category: 'vlm', tag: 'VLM' },
   { label: 'Qwen2.5-VL (Merger + M-RoPE)', id: 'Qwen/Qwen2.5-VL-7B-Instruct', category: 'vlm', tag: 'VLM' },
   { label: 'Qwen3-VL-MoE (Merger + M-RoPE)', id: 'Qwen/Qwen3-VL-30B-A3B-Instruct', category: 'vlm', tag: 'VLM' },
   { label: 'Mistral Small 3.1 (Pixtral VLM)', id: 'mistralai/Mistral-Small-3.1-24B-Instruct-2503', category: 'vlm', tag: 'VLM' },

@@ -1,4 +1,4 @@
-import { isLayerMoe, type ArchSpec } from '../../engine/spec'
+import { deltaAt, isLayerMoe, type ArchSpec } from '../../engine/spec'
 import type { FlowStage, VisionPatchGrid } from '../../engine/semantic/flowSimulation'
 import type { AtlasRole } from './scene3dModels'
 
@@ -52,6 +52,22 @@ export function narrateStage(stage: FlowStage, ctx: NarrationCtx): StageNarratio
   const quoted = ctx.tokens.map(t => `"${t}"`).join(' ')
   const layerChapter = `Layer ${ctx.layer} of ${L}`
   const vLayerChapter = `Vision layer ${ctx.visionLayer} of ${v?.num_layers ?? '?'}`
+
+  if (spec.delta?.streams && ['norm_1', 'norm_2'].includes(stage.id)) {
+    return { chapter: layerChapter, headline: stage.title, body: [
+      `This branch mixes ${spec.delta.streams} residual streams. Its output is gated back into the streams. The diagram groups them into one path.`,
+    ], legend: [] }
+  }
+  if (deltaAt(spec, ctx.layer) && (stage.id === 'attention' || stage.id.startsWith('delta_') || stage.id === 'o_proj')) {
+    return { chapter: layerChapter, headline: stage.title, body: [stage.subtitle,
+      'A short causal convolution mixes recent tokens. Each value head updates a fixed-size memory and reads it with the current query. This layer skips rotary embeddings and softmax.'],
+      legend: [{ role: 'agg', text: 'Recurrent state shared across token positions.' }] }
+  }
+  if (stage.id === 'attention' && spec.delta?.indexBudget) {
+    return { chapter: layerChapter, headline: 'Indexed grouped-query attention', body: [
+      `The indexer selects past context with a token budget of ${n(spec.delta.indexBudget)}. The diagram illustrates causal eligibility. Actual selections depend on the input and weights.`,
+    ], legend: [] }
+  }
 
   switch (stage.id) {
     case 'input_tokens':

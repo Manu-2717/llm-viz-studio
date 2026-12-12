@@ -62,6 +62,17 @@ export function buildSoftmaxAttention(ctx: LayerCtx, ln1: AtlasBlock, top: numbe
         label: h === 0 ? name : null,
       })
     const wq = mkW('q', 'W_Q', 0)
+    if (cfg.gatedQuery) {
+      const gate = mkW('gate', 'W_gate', 0)
+      gate.z = oz - 1.3
+      gate.dz = 1
+      wq.z = oz + 0.55
+      wq.dz = 1
+      gate.desc = 'Output gate slice of the packed query projection. Its sigmoid scales the context before W_O.'
+      gate.label = null
+      b.flow(sk('qkv_proj'), 'focus', [], [gate.id])
+      b.flow(sk('o_proj'), 'focus', [], [gate.id])
+    }
     const q = mkV('q', 'Q', 0, 'Queries ask "what am I looking for?"')
     const k = mkV('k', ownsKv ? 'K' : `K (shared, group ${group})`, 1, 'Keys advertise "what do I contain?"')
     const v = mkV('v', ownsKv ? 'V' : `V (shared, group ${group})`, 2, 'Values carry the content that gets mixed.')
@@ -84,7 +95,7 @@ export function buildSoftmaxAttention(ctx: LayerCtx, ln1: AtlasBlock, top: numbe
     const yAtt = yA - 3 * (fDh + 1.5) - GAP_Y + 1.5
     const scores = b.mk({
       id: `${hp}scores`,
-      name: 'Q.K^T scores',
+      name: cfg.indexBudget ? 'Indexed scores (causal envelope)' : 'Q.K^T scores',
       desc: `Head ${h}: every query token (row) is dot-producted with every key token (column), then divided by sqrt(${cfg.dh}). ${maskSentence(cfg.mask, cfg.slidingWindow)}`,
       role: 'act',
       right: vecR + ox,

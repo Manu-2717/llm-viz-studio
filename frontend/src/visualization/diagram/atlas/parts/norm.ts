@@ -11,7 +11,7 @@ export function buildLayerHeader(ctx: LayerCtx, mixerLabel: string, ffnLabel: st
       : cfg.normMode === 'post'
         ? `Post-${cfg.normName}`
         : cfg.normName
-  const attnTag = cfg.slidingWindow ? `${mixerLabel}, W=${fmtNum(cfg.slidingWindow)}` : cfg.layerType === 'full_attention' ? `${mixerLabel}, full` : mixerLabel
+  const attnTag = cfg.indexBudget ? `Indexed GQA, budget ${cfg.indexBudget}` : cfg.slidingWindow ? `${mixerLabel}, W=${fmtNum(cfg.slidingWindow)}` : cfg.layerType === 'full_attention' ? `${mixerLabel}, full` : mixerLabel
   const topo = cfg.topology === 'parallel' ? ' (attention and MLP in parallel)' : ''
   sectionHeader(
     b,
@@ -65,7 +65,7 @@ export function buildNormPart(ctx: LayerCtx, which: 1 | 2, input: AtlasBlock, to
   y -= agg.dy + 1.6
   const ln = b.mk({
     id: `${p}ln${which}`,
-    name: `${cfg.normName} ${which}`,
+    name: cfg.streams ? `Mix ${cfg.streams} streams` : `${cfg.normName} ${which}`,
     desc:
       which === 1
         ? `Each token column is normalized (divided by its ${cfg.isRms ? 'RMS' : 'std after subtracting the mean'}) and scaled by a learned gain vector, so ${cfg.hasAttention ? 'attention' : 'the token mixer'} sees well-conditioned inputs.`

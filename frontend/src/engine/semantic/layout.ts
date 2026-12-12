@@ -1,4 +1,4 @@
-import { usesRope } from '../spec'
+import { deltaAt, usesRope } from '../spec'
 import type { ArchSpec } from '../spec'
 import type {
   SemanticNode,
@@ -227,6 +227,16 @@ function layoutAttentionInternals(
     }
 
     return { height, width, children: layoutedChildren, edges }
+  }
+
+  if (children[0]?.kind === 'attention_internals') {
+    let next: LayoutedNode | undefined
+    for (const node of [...children].reverse()) {
+      const current = addNode(node, cx, topY + 16 + layoutedChildren.length * 68, Math.min(590, width - 32), 48)
+      if (next) edges.push({ fromId: current.id, toId: next.id, fromX: cx, fromY: current.topY, toX: cx, toY: next.bottomY })
+      next = current
+    }
+    return { height: children.length * 68 + 16, width, children: layoutedChildren, edges }
   }
 
   // 2. Standard / Fused QKV / Vision / Cross-Attention
@@ -1364,7 +1374,7 @@ function computeVlmLayout(root: SemanticNode, spec: ArchSpec, state: WorkspaceSt
       sourceRightX: blkX + blkW,
       kind: isCross ? 'cross_attention' : 'attention',
       id: 'attn_magnified_inset',
-      title: `▲ ${isCross ? 'Cross-Attention (Q_text · K_visᵀ)' : 'Text Self-Attention'} (${state.preset === 3 ? 'Deep Operations' : 'Expanded'})`,
+      title: `▲ ${isCross ? 'Cross-Attention (Q_text · K_visᵀ)' : deltaAt(spec, state.selectedLayer) ? 'Gated DeltaNet' : 'Text Self-Attention'} (${state.preset === 3 ? 'Deep Operations' : 'Expanded'})`,
     })
   }
 
@@ -1472,6 +1482,8 @@ function computeVlmLayout(root: SemanticNode, spec: ArchSpec, state: WorkspaceSt
     if (a.sliding_window && (!spec.layer_types || spec.layer_types[state.selectedLayer] === 'sliding_attention')) {
       attnCallout.push([['sliding W=', ''], [fmtCount(a.sliding_window), 'accent'], ...(spec.layer_types ? [[' (hybrid)', '']] as [string, string][] : [])])
     }
+    const delta = deltaAt(spec, state.selectedLayer)
+    if (delta) attnCallout[0] = [[`${delta.keyHeads} K / ${delta.valueHeads} V heads`, 'accent']]
     if (llmStack.attnLayouted) {
       callouts.push({
         x: llmCx + blkW / 2 + 26,

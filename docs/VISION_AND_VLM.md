@@ -2,6 +2,8 @@
 
 This guide explains how **LLMViz Studio** parses, verifies, and visualizes **Pure Vision Encoders** (`modality: 'vision'`) and **Vision-Language Models** (`modality: 'vlm'`).
 
+Qwen 4 and Qwen 3.5 combine a vision encoder, spatial merger and hybrid text decoder. The presets use dynamic image sizes. Their multimodal rotary sections come from `text_config.rope_parameters.mrope_section`. Change the text layer independently of the vision selection to inspect the mixer schedule.
+
 ---
 
 ## 1. Pure Vision Encoders (`parseVisionConfig`)

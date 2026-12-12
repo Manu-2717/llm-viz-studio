@@ -1,4 +1,4 @@
-import { usesRope } from '../../../engine/spec'
+import { deltaAt, usesRope, type DeltaSpec } from '../../../engine/spec'
 import { isLayerMoe, type ArchSpec } from '../../../engine/spec'
 import type { FlowMoeRouting } from '../../../engine/semantic/flowSimulation'
 import { MASK, type AtlasOptions } from './core'
@@ -27,6 +27,10 @@ export interface LayerCfg {
   maskParam: number
   qkNorm: boolean
   rope: 'rope' | 'rope_2d' | 'mrope' | 'none'
+  delta?: DeltaSpec | null
+  streams?: number | null
+  gatedQuery?: boolean
+  indexBudget?: number | null
   skipRope?: boolean
   headsShown: number
   hasAttention: boolean
@@ -87,15 +91,20 @@ export function textLayerCfg(spec: ArchSpec, T: number, layer: number, opts: Atl
   const isMoe = Boolean(spec.moe) && isLayerMoe(spec, layer)
   const act = (spec.activation || 'silu').toLowerCase()
   const gated = spec.is_gated_mlp ?? (act.includes('silu') || act.includes('swiglu') || act.includes('geglu') || act.includes('gelu_pytorch_tanh'))
+  const delta = deltaAt(spec, layer)
   const base: LayerCfg = {
+    delta,
+    streams: spec.delta?.streams,
+    gatedQuery: Boolean(spec.delta && !delta),
+    indexBudget: delta ? null : spec.delta?.indexBudget,
     stream: 'text',
     prefix: 't',
     sk: textStageKey,
     T,
     H,
-    nh,
-    nkv,
-    dh,
+    nh: delta?.valueHeads ?? nh,
+    nkv: delta?.keyHeads ?? nkv,
+    dh: delta?.valueDim ?? dh,
     I: spec.intermediate_size || H * 4,
     gated,
     actName: act.includes('gelu') ? 'GELU' : 'SiLU',
@@ -113,11 +122,11 @@ export function textLayerCfg(spec: ArchSpec, T: number, layer: number, opts: Atl
         : null,
     mask: MASK.causal,
     maskParam: 0,
-    qkNorm: Boolean(attn?.qk_norm),
+    qkNorm: !delta && Boolean(attn?.qk_norm),
     skipRope: spec.rope_layers?.[layer] === false,
     rope: usesRope(spec, layer) ? (spec.fusion?.mrope_section ? 'mrope' : 'rope') : 'none',
     headsShown: Math.min(nh, opts.preset >= 3 ? 4 : 3),
-    hasAttention: Boolean(attn) && nh > 0,
+    hasAttention: !delta && Boolean(attn) && nh > 0,
     mla: false,
     topology: 'sequential',
     layer,

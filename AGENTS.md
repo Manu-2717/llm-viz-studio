@@ -65,6 +65,8 @@ Read the relevant guide(s) **before** modifying a subsystem:
 
 ---
 
+Use `qwen4_35b_a3b.json` and `qwen35_08b.json` in `backend/tests/fixtures/` for hybrid decoder parity. Check that layer 2 has recurrent state and layer 3 has attention. Treat FP8 scales separately from expert parameters.
+
 The OLMo 3 and SmolLM3 presets share configs under `backend/tests/fixtures/` between Pytest and the atlas Vitest suite. Check layers 2 and 3 when changing mask or rotary behavior.
 
 ## 5. Development & Verification Commands

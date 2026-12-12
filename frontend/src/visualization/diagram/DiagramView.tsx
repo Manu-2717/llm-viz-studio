@@ -10,7 +10,7 @@ import {
   triggerDownload,
 } from '../../shared/api/api'
 import { fmtParams, fmtNum, type ArchSpec } from '../../shared/model-metadata/types'
-import { usesRope, isLayerMoe, verifySpecAgainstTensors } from '../../engine/spec'
+import { deltaAt, usesRope, isLayerMoe, verifySpecAgainstTensors } from '../../engine/spec'
 import { annotate } from '../../graph/mapping'
 import type { MetadataCoverage, TensorInfo } from '../../graph/types'
 import { buildSemanticTree } from '../../engine/semantic/tree'
@@ -1062,14 +1062,14 @@ export default function DiagramView({ model }: { model: string }) {
     ['Architecture', spec.architecture],
     ['Model Type', spec.model_type],
     [
-      'Total Parameters',
+      spec.delta && spec.param_source !== 'safetensors' ? 'Core estimate' : 'Total Parameters',
       spec.verified_params != null
         ? spec.param_source === 'partial' || (inventoryCoverage?.shardsNotInspected ?? 0) > 0
           ? `~${fmtParams(spec.total_params)} est. (${fmtParams(spec.verified_params)} verified in partial shards)`
           : `${fmtParams(spec.verified_params)} (verified)`
         : `~${fmtParams(spec.total_params)} (est.)`,
     ],
-    ['Active Parameters', fmtParams(spec.active_params)],
+    [spec.delta ? 'Active estimate' : 'Active Parameters', fmtParams(spec.active_params)],
   ]
 
   if (spec.vision) {
@@ -1113,16 +1113,25 @@ export default function DiagramView({ model }: { model: string }) {
   }
 
   if (!isPureVision) {
+    const delta = deltaAt(spec, selectedLayer)
+    if (spec.delta) {
+      rows.push(['Layer schedule', spec.hybrid_note ?? 'Hybrid'])
+      if (spec.delta.streams) rows.push(['Residual streams', String(spec.delta.streams), 'Grouped in the diagram'])
+      if (spec.delta.pleLayers.length) rows.push(['N-gram embedding layers', spec.delta.pleLayers.join(', ')])
+      if (delta) rows.push(['Convolution kernel', String(delta.kernel)], ['State per head', `${delta.keyDim} × ${delta.valueDim}`])
+      else if (spec.delta.indexBudget) rows.push(['Index budget', fmtNum(spec.delta.indexBudget)])
+      rows.push(['Estimate scope', 'Core model', 'Excludes auxiliary prediction, n-gram tables, indexer and hyper-connection overhead.'])
+    }
     rows.push(
       [isVlm ? 'Text Layers' : 'Layers', fmtNum(spec.num_layers)],
       ['Hidden Dimension', fmtNum(spec.hidden_size)],
-      ['Head Dimension', fmtNum(spec.attention?.head_dim)],
-      ['Attention Kind', spec.attention?.kind || '—'],
-      ['Attention Heads', fmtNum(spec.attention?.num_heads)],
-      ['KV Heads / Groups', fmtNum(spec.attention?.num_kv_heads)],
-      ['FFN Intermediate', fmtNum(spec.intermediate_size)],
+      ['Head Dimension', fmtNum(delta?.valueDim ?? spec.attention?.head_dim)],
+      ['Attention Kind', delta ? 'Gated DeltaNet' : spec.delta?.indexBudget ? 'Indexed GQA' : spec.attention?.kind || '—'],
+      [delta ? 'Value heads' : 'Attention Heads', fmtNum(delta?.valueHeads ?? spec.attention?.num_heads)],
+      [delta ? 'Key heads' : 'KV Heads / Groups', fmtNum(delta?.keyHeads ?? spec.attention?.num_kv_heads)],
+      [spec.moe ? 'Expert intermediate' : 'FFN Intermediate', fmtNum(spec.moe?.moe_intermediate_size ?? spec.intermediate_size)],
       ['Normalization', `${spec.norm_type || '—'} (${spec.norm_mode})`],
-      ['Position Encoding', spec.rope_layers ? (usesRope(spec, selectedLayer) ? 'RoPE' : 'NoPE') : spec.positional || '—'],
+      ['Position Encoding', delta ? 'Causal convolution' : spec.fusion?.mrope_section ? 'M-RoPE' : spec.rope_layers ? (usesRope(spec, selectedLayer) ? 'RoPE' : 'NoPE') : spec.positional || '—'],
       ['Tied Embeddings', spec.tied_embeddings ? 'Yes (shared with embed_tokens)' : 'No (separate lm_head)'],
       ['KV Cache / Token', formatBytes(spec.kv_cache_per_token_bytes), spec.kv_cache_note || undefined],
       ['Context Length', spec.context_length ? `${fmtNum(spec.context_length)} tokens` : '—'],
@@ -1271,7 +1280,9 @@ export default function DiagramView({ model }: { model: string }) {
                   const tags: string[] = []
                   if (spec.fusion?.cross_attention_layers?.includes(i)) tags.push('Cross-Attn')
                   const lt = spec.layer_types?.[i]
-                  if (spec.rope_layers) tags.push(usesRope(spec, i) ? 'RoPE' : 'NoPE')
+                  if (deltaAt(spec, i)) tags.push('DeltaNet')
+                  else if (spec.delta?.indexBudget && lt === 'full_attention') tags.push('Indexed GQA')
+                  else if (spec.rope_layers) tags.push(usesRope(spec, i) ? 'RoPE' : 'NoPE')
                   else if (lt === 'full_attention') tags.push('Full Attn')
                   else if (lt === 'sliding_attention') tags.push('Sliding')
                   if (spec.moe && !isLayerMoe(spec, i)) tags.push('Dense')

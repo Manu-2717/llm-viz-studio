@@ -74,6 +74,8 @@ User Input (HF URL or org/repo)
 
 ### Layer schedules
 
+Qwen 4 and 3.5 use the explicit `text_config.layer_types` schedule. Both engines count Gated DeltaNet projections, convolution, decay and normalization separately from gated attention. The KV bytes per token cover the attention layers only. Fixed recurrent state and indexer storage are excluded. Qwen 4 core estimates exclude the auxiliary n-gram embeddings, multi-token prediction tower, hyper-connection mixers and sparse indexer. The checkpoint inventory can therefore be larger.
+
 For SmolLM3, `rope_layers[i]` records whether layer i rotates Q and K. The Hugging Face field `no_rope_layers` uses 1 for rotation and 0 for skipping it. A complete explicit array takes precedence. When absent, a positive `no_rope_layer_interval` skips each nth layer starting at index n − 1. This schedule is independent of the attention mask.
 
 OLMo 3 normalizes each full Q and K projection before splitting heads. The attention and FFN branches each normalize their output before residual addition. The 7B Instruct fixture contains 24 local layers with a 4,096-token window and eight global layers. KV bytes per token describe the cost before any window eviction.

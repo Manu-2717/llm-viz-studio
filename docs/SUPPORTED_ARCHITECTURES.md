@@ -22,7 +22,7 @@ This file is the canonical inventory of what **LLMViz Studio** supports across T
 | **Qwen 2 / 2.5** (`qwen2`) | Pre-RMSNorm, GQA, QKV bias on (`attention_bias` default `true`, `o_proj_bias: false`), RoPE | Full | Full | Full | `qwen` fixtures |
 | **Qwen 3** (`qwen3`) | Pre-RMSNorm, GQA, per-head QK-Norm (`q_norm`/`k_norm`), SwiGLU, RoPE | Full | Full | Full | `qwen3_06b.json`, `Qwen_Qwen3-0.6B.json` |
 | **Qwen 3 MoE** (`qwen3_moe`) | Sparse MoE (routed + optional `decoder_sparse_step` / `mlp_only_layers`), QK-Norm, stacked 3D or indexed experts | Full | Full | Full | `qwen3_moe.json` |
-| **Qwen 3.5 / Qwen 3 Next** (`qwen3_5`, `qwen3.5`, `qwen3_next`) | QK-Norm, Gated-DeltaNet / linear-attention hybrid annotations (`_hybrid_note` / `layer_types`) | Spec + Partial Hybrid | Standard attn/MLP full; `linear_attn.*` partial (`unknown`) | `qwen3_next` in `QK_NORM_MODEL_TYPES` & `MOE_TYPES`; TS also recognizes `qwen3_5` | `test` parity |
+| **Qwen 3 Next** (`qwen3_next`) | Hybrid annotations | Partial | Standard attention and MLP | Gated DeltaNet visualization is scoped to Qwen 3.5 and 4 | Config |
 | **Mixtral** (`mixtral`) | Sliding-window attention, sparse MoE (`num_local_experts`, `block_sparse_moe.gate`, `experts.*.w1/w2/w3`) | Full | Full | Full | `mistralai_Mixtral-8x7B-v0.1.json` |
 | **Mistral Dense** (`mistral`) | GQA + uniform sliding-window attention (`sliding_window`) | Full | Full | Full | — |
 | **DeepSeek-V2 / V3 / Lite** (`deepseek_v2`, `deepseek_v3`) | Multi-Head Latent Attention (MLA: `kv_lora_rank`, `q_lora_rank`, `qk_nope_head_dim`, `qk_rope_head_dim`, `v_head_dim`), `first_k_dense_replace` dense prefix layers, routed + shared experts, `weight_scale_inv` FP8 scale filtering | Full | Full (FP8 scales grouped as `quant_scale`) | Full | `deepseek-ai_DeepSeek-V2-Lite.json`, `Semantic/Validation` DeepSeek-V3 |
@@ -62,7 +62,8 @@ VLMs combine a **Vision Encoder Tower** + **Multimodal Projector / Merger** + **
 | --- | --- | --- | --- | --- | --- |
 | **Qwen2-VL / Qwen2.5-VL** (`qwen2_vl`, `qwen2_5_vl`) | Conv3d (`temporal_patch_size=2`), 2D RoPE, RMSNorm, SwiGLU (`qwen2_5_vl`), `windowed_plus_full` (`fullatt_block_indexes`) | `qwen_spatial_merger` (`2x2` spatial concat + RMSNorm/LN + 2-layer GELU MLP) | `token_concat`, 3D `M-RoPE` (`mrope_section`), QKV bias default `true` on Qwen2 | Full | `qwen2_5_vl_7b.json`, `Qwen_Qwen2.5-VL-7B-Instruct.json` |
 | **Qwen3-VL / Qwen3-VL-MoE** (`qwen3_vl`, `qwen3_vl_moe`) | Conv3d, 2D RoPE, no `post_norm`, fused QKV, `linear_fc1`/`linear_fc2` | `qwen_spatial_merger` (`visual.merger.norm` + `linear_fc1`/`linear_fc2`) | `token_concat`, `M-RoPE`, QK-Norm, dense or 128-expert stacked 3D MoE | Full (PR #45) | `qwen3_vl_moe.json` |
-| **Qwen4-MoE** (`qwen4_moe`) | Conv3d (`qwen4_moe_vision`), `spatial_merge_size` | `qwen_spatial_merger` | `token_concat`, QK-Norm, stacked 3D MoE | `qwen4_moe*` in `QK_NORM_MODEL_TYPES`; TS + Py spec pass, `hyper_connection_mixer` & `deepstack_merger` tensors not yet mapped (`unknown`) | `tests/fixtures/qwen4_config.json` |
+| **Qwen 3.5 0.8B** (`qwen3_5`) | Conv3d | `qwen_spatial_merger` | 18 Gated DeltaNet and 6 gated GQA layers | Dense MLP, M-RoPE | `qwen35_08b.json` |
+| **Qwen 4 35B-A3B and FP8** (`qwen4_moe`) | Conv3d | `qwen_spatial_merger` | 30 Gated DeltaNet and 10 indexed attention layers | MoE with shared expert, grouped hyper-connections, auxiliary weight mapping | `qwen4_35b_a3b.json` |
 | **Gemma 3** (`gemma3`) | SigLIP-style Conv2d, no `[CLS]` | `gemma3_avg_pool_proj` (`AvgPool2d` -> `mm_soft_emb_norm` -> Linear projection to `mm_tokens_per_image=256`) | `token_concat` with **`prefix_bidirectional` image mask**, text `sandwich` 4-norm + hybrid `sliding_window_pattern=6` + QK-Norm | Full | `gemma3_4b.json`, `unsloth_gemma-3-4b-it.json` |
 | **Llama-3.2-Vision / Mllama** (`mllama`) | `mllama_vision_model`: Conv2d, `[CLS]`, `gated_tile_learned` positional embed, `num_global_layers` global + local blocks | `linear` multi-layer intermediate feature projection | **`cross_attention`** (`cross_attention_layers`, `cross_gate` scalars on attention & MLP, horizontal Cross-Attn Bus) | Full | `llama3_2_11b_vision.json` |
 | **Mistral3 / Pixtral** (`mistral3`, `pixtral`) | `pixtral` Conv2d, 2D RoPE, SwiGLU, RMSNorm | `pixtral_patch_merger` (`norm` + `merging_layer` + `linear_1` + `linear_2`, `2x2`) | `token_concat`, Mistral GQA + optional sliding window | Full (0/585 unmapped on `Mistral-Small-3.1-24B`) | `pixtral_12b.json` |
@@ -76,12 +77,11 @@ VLMs combine a **Vision Encoder Tower** + **Multimodal Projector / Merger** + **
 
 Be transparent about what is **not** yet fully supported so users never see silent misrepresentation:
 
-1. **Non-Transformer / Exotic Sublayer Weights:** Models with `hyper_connection_mixer` (`Qwen4-35B-A3B`), `linear_attn.*` (Gated-DeltaNet / KDA), Mamba/SSM layers, or `deepstack_merger_list` (`Qwen3-VL-MoE` deepstack features) parse cleanly at config level, **but those specific SafeTensors tensors map to `unknown`** until explicit patterns are added in `mapping.ts` + `mapping.py`.
+1. **Specialized sublayers**. Mamba, KDA and deepstack merger weights may remain unknown. Qwen 4 maps indexer, hyper-connection, n-gram and multi-token prediction weights by name. The diagrams group residual streams and omit auxiliary towers. They show the sparse attention budget without simulating token selection.
 2. **Router Auxiliary Biases & Custom Offsets:** Tensors like `mlp.gate.e_score_correction_bias` (MiniCPM5) or `self_attn.softmax_offset` map to `unknown` (`0.2%` of weights; they do not distort main parameter verification).
 3. **Pure Audio, Speech, Robotics, Diffusion, & Text-to-Image/Video:** Models without standard causal decoder or vision encoder config fields (e.g., UNet/DiT image/video generators, pure TTS/ASR checkpoints) raise clean explicit parse errors rather than guessing.
 4. **Backend (`spec.py`) vs Frontend (`spec.ts`) Minor Deltas:**
    - `MOE_TYPES` in `frontend/src/graph/topology.ts` includes `dbrx` and `arctic` (in addition to `spec.moe` detection), whereas `backend/app/graph/topology.py` lists `qwen3_vl_moe` explicitly (`spec.moe` handles DBRX/Arctic dynamically when `num_experts > 1`).
-   - `frontend/src/engine/spec.ts` explicitly checks `qwen3_5` / `qwen3.5` in `QK_NORM_MODEL_TYPES` (verify `backend/app/engine/spec.py` whenever expanding Qwen3.5 parity).
 
 ---
 

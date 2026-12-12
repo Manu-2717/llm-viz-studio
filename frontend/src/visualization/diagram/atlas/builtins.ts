@@ -15,6 +15,7 @@ import {
 } from './plugins'
 import { buildProjector, buildVisionInput, buildVisionOutput } from './sections'
 import { buildSoftmaxAttention } from './parts/attention'
+import { buildDelta } from './parts/delta'
 import { buildTokenMixer } from './parts/tokenMixer'
 import { buildDenseFfn } from './parts/mlp'
 import { buildMoeFfn } from './parts/moe'
@@ -87,6 +88,13 @@ registerMixer({
   matches: cfg => cfg.hasAttention,
   label: cfg => `self-attention, ${cfg.nh} heads`,
   build: buildSoftmaxAttention,
+})
+
+registerMixer({
+  id: 'gated-delta',
+  matches: cfg => Boolean(cfg.delta),
+  label: () => 'Gated DeltaNet',
+  build: buildDelta,
 })
 
 /* ---------------------------------------------------------------------------- FFNs (per token) */

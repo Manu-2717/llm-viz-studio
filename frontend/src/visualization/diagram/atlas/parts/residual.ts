@@ -8,7 +8,7 @@ export function buildMixerOutput(ctx: LayerCtx, vouts: AtlasBlock[], bandBottom:
   const wo = b.mk({
     id: `${p}wo`,
     name: 'W_O',
-    desc: `Concatenates the ${cfg.nh} head outputs (${fmtNum(cfg.nh * cfg.dh)} numbers per token) and projects them back to the ${fmtNum(H)}-dim residual stream.`,
+    desc: cfg.delta ? 'Projects the gated recurrent output back to the residual width.' : `Concatenates the ${cfg.nh} head outputs (${fmtNum(cfg.nh * cfg.dh)} numbers per token) and projects them back to the ${fmtNum(H)}-dim residual stream.`,
     role: 'weight',
     right: vecR,
     w: featLen(cfg.nh * cfg.dh),
@@ -23,7 +23,7 @@ export function buildMixerOutput(ctx: LayerCtx, vouts: AtlasBlock[], bandBottom:
   })
   const attnOut = b.mk({
     id: `${p}attn_out`,
-    name: 'Attention output',
+    name: cfg.delta ? 'DeltaNet output' : 'Attention output',
     desc: 'What attention wants to add to each token: information gathered from the other tokens, in residual-stream coordinates.',
     role: 'act',
     xc: lnC,

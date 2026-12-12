@@ -6,7 +6,7 @@ from .mapping import annotate
 
 DENSE_TYPES = {"llama", "qwen2", "qwen3", "qwen", "mistral", "gemma", "gemma2", "gemma3",
                "phi3", "olmo2", "olmo3", "smollm3", "granite", "lfm2", "glm", "falcon", "starcoder", "gpt2", "gpt_oss"}
-MOE_TYPES = {"deepseek_v3", "deepseek_v2", "qwen3_moe", "qwen3_vl_moe", "qwen3_next", "mixtral", "glm4_moe"}
+MOE_TYPES = {"deepseek_v3", "deepseek_v2", "qwen3_moe", "qwen3_vl_moe", "qwen4_moe", "qwen4_moe_text", "qwen3_next", "mixtral", "glm4_moe"}
 
 def _tref(t) -> TensorRef:
     return TensorRef(name=t.name, shape=t.shape, dtype=t.dtype, numel=t.numel, bytes=t.bytes, shard=t.shard)
@@ -325,6 +325,8 @@ def build_graph(model_id: str, spec, tensors: list, available: bool, note: str |
         post = spec.norm_mode == "post"
         n1 = _group(text_tensors, rep, "post_attn_norm" if post else "input_norm")
         n2 = _group(text_tensors, rep, "post_ffn_norm" if post else "post_attn_norm")
+        if spec.delta and spec.delta.streams:
+            n1, n2 = _group(text_tensors, rep, "attn_hyper"), _group(text_tensors, rep, "mlp_hyper")
         N(pre + "norm1", "RMSNorm/LayerNorm 1", "norm", level=2, parent=bp, layer=rep, component="text", ts=n1, conf="verified" if n1 else "inferred")
         N(pre + "norm2", "RMSNorm/LayerNorm 2", "norm", level=2, parent=bp, layer=rep, component="text", ts=n2, conf="verified" if n2 else "inferred")
 
@@ -345,7 +347,13 @@ def build_graph(model_id: str, spec, tensors: list, available: bool, note: str |
         fused = _group(text_tensors, rep, "attention_qkv_fused")
         qk_norm = _group(text_tensors, rep, "attention_qk_norm")
 
-        if spec.attention.kind == "MLA" or qa or qb:
+        delta = spec.delta and spec.layer_types and 0 <= rep < len(spec.layer_types) and spec.layer_types[rep] == "linear_attention"
+        if delta:
+            linear = _group(text_tensors, rep, "linear_attn")
+            N(pre + "linear_attn", "Gated DeltaNet", "attention", level=2, parent=bp, layer=rep, component="text",
+              ts=linear, conf="verified" if linear else "config", in_dim=spec.hidden_size, out_dim=spec.hidden_size)
+            E(pre + "norm1", pre + "linear_attn", conf="inferred")
+        elif spec.attention.kind == "MLA" or qa or qb:
             m = spec.attention.mla
             qb_out = (spec.attention.num_heads * (m.qk_nope_head_dim + m.qk_rope_head_dim)) if m else _dim(qb)
             kvb_out = (spec.attention.num_heads * (m.qk_nope_head_dim + m.v_head_dim)) if m else _dim(kvb)
@@ -390,10 +398,11 @@ def build_graph(model_id: str, spec, tensors: list, available: bool, note: str |
                 else:
                     E(pre + "norm1", pre + "attn")
 
-        if spec.positional == "rope" and (not spec.rope_layers or (0 <= rep < len(spec.rope_layers) and spec.rope_layers[rep])):
+        if not delta and spec.positional == "rope" and (not spec.rope_layers or (0 <= rep < len(spec.rope_layers) and spec.rope_layers[rep])):
             N(pre + "rope", "RoPE", "op", level=2, parent=bp, layer=rep, component="text", conf="inferred", ev="positional=rope in config")
-        N(pre + "softmax", "Softmax attention", "op", level=2, parent=bp, layer=rep, component="text", conf="inferred", ev="standard attention rule")
-        if qk_norm:
+        if not delta:
+            N(pre + "softmax", "Softmax attention", "op", level=2, parent=bp, layer=rep, component="text", conf="inferred", ev="standard attention rule")
+        if qk_norm and not delta:
             N(pre + "qk_norm", "Q/K norm", "norm", level=2, parent=bp, layer=rep, component="text", ts=qk_norm)
         E(bp, pre + "norm1", kind="residual", conf="inferred")
 
